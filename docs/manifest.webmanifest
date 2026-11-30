@@ -1,7 +1,7 @@
 {
-  "name": "Notes de frais - Carteseyane",
+  "name": "Notes de frais - Cartesyane",
   "short_name": "Notes de frais",
-  "description": "Scan des tickets de restaurant et suivi des notes de frais, Carteseyane Conseil.",
+  "description": "Scan des tickets de restaurant et suivi des notes de frais, Cartesyane Conseil.",
   "lang": "fr",
   "start_url": "./",
   "scope": "./",

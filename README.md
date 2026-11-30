@@ -1,4 +1,4 @@
-# Notes de frais - Carteseyane Conseil
+# Notes de frais - Cartesyane Conseil
 
 Appli web (GitHub Pages) pour scanner les tickets de restaurant et alimenter le Google Sheet
 « Notes de frais - Carteseyane Conseil » : une ligne par ticket, avec HT (625115), TVA (445661) et TTC (455100).

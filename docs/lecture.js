@@ -1,4 +1,4 @@
-/* Notes de frais - Carteseyane Conseil
+/* Notes de frais - Cartesyane Conseil
    Lecture des tickets de restaurant à partir du texte reconnu par Tesseract (format TSV).
    Fonctions pures, sans dépendance : utilisées par l'appli et par les tests. */
 (function (global) {
