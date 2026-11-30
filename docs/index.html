@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f4e79">
+<title>Notes de frais - Carteseyane</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1><img src="icons/logo-96.png" alt="">Notes de frais<small id="version"></small></h1>
+  <nav>
+    <button data-onglet="ajout" class="on">Ajouter</button>
+    <button data-onglet="manq">Manquants</button>
+    <button data-onglet="synth">Synthèse</button>
+  </nav>
+</header>
+
+<main>
+  <div id="bandeau" class="alerte cache"></div>
+
+  <!-- Premier lancement : code d'accès -->
+  <section id="acces" class="cache">
+    <div class="carte">
+      <b>Code d’accès</b>
+      <p class="petit">Le code choisi dans le classeur (menu Notes de frais &gt; Définir le code d’accès). Il n’est demandé qu’une fois sur cet appareil.</p>
+      <input id="code" type="password" autocomplete="current-password" placeholder="Code d’accès">
+      <button class="gros prim" id="codeOk">Valider</button>
+    </div>
+  </section>
+
+  <!-- AJOUTER -->
+  <section id="ajout" class="cache">
+    <div id="choix">
+      <label class="gros prim">📷 Photographier un ticket
+        <input type="file" id="inPhoto" accept="image/*" capture="environment" hidden>
+      </label>
+      <label class="gros sec">🗂️ Plusieurs photos ou un PDF
+        <input type="file" id="inFichiers" accept="image/*,application/pdf" multiple hidden>
+      </label>
+      <button class="gros sec" id="manuel">✍️ Saisir sans justificatif</button>
+      <div class="info">La lecture se fait sur l’appareil, sans envoi à un service extérieur. Un PDF peut contenir un ou plusieurs tickets par page. La première lecture télécharge le lecteur (une fois pour toutes).</div>
+      <div id="msgOk" class="info ok cache"></div>
+    </div>
+
+    <div id="lot" class="carte cache">
+      <b id="lotTitre"></b>
+      <div id="lotTotal" class="petit"></div>
+      <div id="lotListe"></div>
+      <div id="lotErr" class="alerte cache"></div>
+      <button class="gros prim" id="lotSave">Enregistrer</button>
+      <button class="gros sec" id="lotAnnuler">Annuler</button>
+    </div>
+  </section>
+
+  <!-- MANQUANTS -->
+  <section id="manq" class="cache">
+    <input type="month" id="mMois" class="mois">
+    <div class="carte"><div>Jours ouvrés sans ticket</div><div class="grand" id="mNb">–</div></div>
+    <div id="mListe"></div>
+  </section>
+
+  <!-- SYNTHESE -->
+  <section id="synth" class="cache">
+    <input type="month" id="sMois" class="mois">
+    <div class="carte chiffres" id="sChiffres"></div>
+    <div class="carte"><b>Écriture du mois</b><table id="sEcr"></table></div>
+    <div class="carte"><b>Tickets du mois</b><table id="sTk"></table></div>
+  </section>
+</main>
+
+<div class="attente" id="attente">
+  <div class="spin"></div>
+  <div id="attTxt">Chargement…</div>
+  <div class="barre"><div id="attBarre"></div></div>
+  <div id="attDetail" class="petit"></div>
+</div>
+
+<script src="config.js"></script>
+<script src="lecture.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
