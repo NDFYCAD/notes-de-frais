@@ -3,7 +3,7 @@
    puis envoi au script Google qui écrit dans le classeur. */
 (function () {
   'use strict';
-  const VERSION = '1.3.0';
+  const VERSION = '1.3.1';
   const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
   const PDFJS_URL = window.NDF_TEST_PDFJS || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.min.mjs';
   const PDFJS_WORKER = window.NDF_TEST_PDFJS_WORKER || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.worker.min.mjs';
@@ -69,7 +69,7 @@
       $('mMois').value = $('sMois').value = $('ikMois').value = CONF.moisCourant;
       $('ikDate').value = $('frDate').value = auj();
       CONF.alias = CONF.alias || [];
-      document.querySelector('.scan small').textContent = CONF.gemini ? 'lecture par Gemini' : 'clé Gemini à définir dans le Google Sheet';
+      document.querySelector('.scan small').textContent = CONF.gemini ? 'lecture par l’IA de Google, plus fiable' : 'clé Gemini à définir dans le Google Sheet';
       const an = Number(CONF.moisCourant.slice(0, 4));
       $('sAnnee').innerHTML = [an, an - 1, an - 2, an - 3].map(a => '<option>' + a + '</option>').join('');
       $('dlResto').innerHTML = (CONF.restaurants || []).map(n => '<option value="' + esc(n) + '">').join('');
@@ -179,7 +179,7 @@
   }
 
   /* ---------- Scan : une photo, plusieurs photos ou des PDF ---------- */
-  // Scan sûr = Gemini (via le script Google) ; scan rapide = Tesseract sur l'appareil
+  // Scan Gemini (via le script Google) ; scan rapide = Tesseract sur l'appareil
   const fichiersDe = e => { const f = [...e.target.files]; e.target.value = ''; return f; };
   $('inSur').onchange = e => { const f = fichiersDe(e); if (f.length) traiter(f, 'sur'); };
   $('inPhoto').onchange = e => { const f = fichiersDe(e); if (f.length) traiter(f, 'rapide'); };
@@ -188,7 +188,7 @@
   async function traiter(files, mode) {
     montrer('msgOk', false); montrer('bandeau', false);
     if (mode === 'sur' && !CONF.gemini) {
-      erreur('Scan sûr pas encore prêt : dans le Google Sheet, menu Notes de frais > Définir la clé Gemini, puis Tester Gemini. En attendant, utilise le scan rapide.');
+      erreur('Scan Gemini pas encore prêt : dans le Google Sheet, menu Notes de frais > Définir la clé Gemini, puis Tester Gemini. En attendant, utilise le scan rapide.');
       return;
     }
     attente(true, 'Préparation…', 0);
@@ -218,7 +218,7 @@
     } finally { attente(false); }
   }
 
-  /* Scan sûr : chaque photo ou PDF est envoyé au script Google, qui le fait lire par Gemini (3 envois à la fois) */
+  /* Scan Gemini : chaque photo ou PDF est envoyé au script Google, qui le fait lire par Gemini (3 envois à la fois) */
   async function lireAvecGemini(unites) {
     const res = new Array(unites.length); let fini = 0, suivant = 0;
     const libelle = () => unites.length > 1 ? 'Lecture par Gemini… ' + fini + ' sur ' + unites.length : 'Lecture par Gemini…';

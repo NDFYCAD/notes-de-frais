@@ -5,7 +5,7 @@
 const x = new XMLHttpRequest(); x.open('GET', '/docs/index.html', false); x.send();
 const page = x.responseText
   .replace('<head>', '<head><base href="/docs/">')
-  .replace('<script src="app.js">', '<script src="/outils/mock-gas.js"><\/script><script src="app.js">');
+  .replace(/<script src="app\.js(\?[^"]*)?">/, m => '<script src="/outils/mock-gas.js"><\/script>' + m);
 document.open(); document.write(page); document.close();
 </script>
 </body></html>
