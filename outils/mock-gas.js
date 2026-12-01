@@ -66,10 +66,14 @@
     tk('05/11/2026', 'Chez Paulette', 21.5), tk('12/11/2026', 'Sushi Gare', 26.3), tk('19/11/2026', 'Brasserie du Port', 33.1, false),
     tk('24/11/2026', 'Le Petit Bistrot', 14.22), tk('26/11/2026', 'Café Mériadeck', 14.9), tk('01/12/2026', 'Chez Paulette', 20.4),
     // ticket à deux taux : 20 € HT à 10 % et 10 € HT à 20 %
-    [D('27/11/2026'), 'Brasserie du Port', 'Repas avec client', 30, 4, 34, '10 % / 20 %', '625115', '445661', 'Oui', '', 'Client Martin', new Date()]
+    [D('27/11/2026'), 'Brasserie du Port', 'Repas avec client', 30, 4, 34, '10 % / 20 %', '625115', '445661', 'Oui', '', 'Client Martin', new Date()],
+    // lignes tapées à la main dans la feuille : date en texte, seulement le nom et le TTC
+    ['28/11/2026', 'Rare Ue', '', '', '', '14,90', '', '', '', '', '', '', ''],
+    [D('25/11/2026'), 'A63 Bordeaux Bayonne', 'Péage', '', '', 12.4, '', '', '', '', '', '', '']
   ]);
   tickets.data.forEach((l, i) => { if (i && l[10] === 'Voir') tickets.liens[i + 1] = 'https://drive.google.com/fictif/' + i; });
-  const feuilles = { 'Paramètres': params, 'Tickets': tickets };
+  const apprentissage = new Feuille('Apprentissage', [['Nom lu par le scan', 'Bon nom', 'Appris le'], ['Rare Ue', 'SuandShi', new Date()]]);
+  const feuilles = { 'Paramètres': params, 'Tickets': tickets, 'Apprentissage': apprentissage };
   window.BANC = { feuilles };
 
   window.SpreadsheetApp = {
@@ -94,7 +98,18 @@
   const dossier = { getName: () => 'dossier', getFoldersByName: () => ({ hasNext: () => false }), createFolder: () => dossier,
     createFile: b => ({ getUrl: () => 'https://drive.google.com/fictif/' + b.n }) };
   window.DriveApp = { getFoldersByName: () => ({ hasNext: () => false }), createFolder: () => dossier };
-  window.ContentService = { MimeType: { JSON: 'json' }, createTextOutput: s => ({ s, setMimeType() { return this; } }) };
+  // Gemini imité : le modèle « gemini » de Paramètres n'existe pas (404) -> repli sur le suivant, qui lit un ticket
+  window.BANC.appelsGemini = [];
+  window.UrlFetchApp = { fetch: (url, opt) => {
+    const corps = JSON.parse(opt.payload); window.BANC.appelsGemini.push({ url, corps });
+    const rep = (code, o) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(o) });
+    if (/models\/gemini:/.test(url)) return rep(404, { error: { message: 'models/gemini is not found' } });
+    const lu = corps.contents[0].parts.length > 1
+      ? { tickets: [{ etablissement: 'Rare Ue', date: '2026-11-26', type: 'repas', total_ttc: 14.9, total_ht: 13.55, total_tva: 1.35, tva_par_taux: [{ taux: 10, ht: 13.55, tva: 1.35 }] }] }
+      : null;
+    return rep(200, { candidates: [{ content: { parts: [{ text: lu ? JSON.stringify(lu) : 'OK' }] } }] });
+  } };
+  window.ContentService ={ MimeType: { JSON: 'json' }, createTextOutput: s => ({ s, setMimeType() { return this; } }) };
 
   /* ---------- Le vrai serveur ---------- */
   const x = new XMLHttpRequest(); x.open('GET', '/serveur/Code.gs', false); x.send();

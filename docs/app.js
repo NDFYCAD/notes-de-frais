@@ -3,12 +3,12 @@
    puis envoi au script Google qui écrit dans le classeur. */
 (function () {
   'use strict';
-  const VERSION = '1.2.1';
+  const VERSION = '1.3.0';
   const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
   const PDFJS_URL = window.NDF_TEST_PDFJS || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.min.mjs';
   const PDFJS_WORKER = window.NDF_TEST_PDFJS_WORKER || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.worker.min.mjs';
   const URL_API = (window.NDF_CONFIG || {}).url || '';
-  const SERVEUR_MIN = '2.2.0';   // version du script Google (serveur/Code.gs) attendue par cette appli
+  const SERVEUR_MIN = '2.3.0';   // version du script Google (serveur/Code.gs) attendue par cette appli
 
   const $ = id => document.getElementById(id);
   const montrer = (id, oui) => $(id).classList.toggle('cache', !oui);
@@ -53,7 +53,7 @@
   $('version').textContent = 'v' + VERSION;
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
-  const ECRANS = { accueil: 'Notes de frais', lot: 'Tickets à valider', ik: 'Indemnités km', manq: 'Jours manquants', synth: 'Synthèse' };
+  const ECRANS = { accueil: 'Notes de frais', lot: 'Tickets à valider', ik: 'Déplacements', manq: 'Jours manquants', synth: 'Synthèse' };
   function afficherAcces() { Object.keys(ECRANS).forEach(s => montrer(s, false)); montrer('retour', false); montrer('acces', true); }
   $('codeOk').onclick = async () => {
     CODE = $('code').value.trim();
@@ -67,7 +67,9 @@
       CONF = r.config;
       if (nouveauCode) localStorage.setItem('ndf_code', CODE);
       $('mMois').value = $('sMois').value = $('ikMois').value = CONF.moisCourant;
-      $('ikDate').value = auj();
+      $('ikDate').value = $('frDate').value = auj();
+      CONF.alias = CONF.alias || [];
+      document.querySelector('.scan small').textContent = CONF.gemini ? 'lecture par Gemini' : 'clé Gemini à définir dans le Google Sheet';
       const an = Number(CONF.moisCourant.slice(0, 4));
       $('sAnnee').innerHTML = [an, an - 1, an - 2, an - 3].map(a => '<option>' + a + '</option>').join('');
       $('dlResto').innerHTML = (CONF.restaurants || []).map(n => '<option value="' + esc(n) + '">').join('');
@@ -98,7 +100,7 @@
     window.scrollTo(0, 0);
     if (nom === 'manq') chargerManquants();
     if (nom === 'synth') chargerSynthese();
-    if (nom === 'ik') { modeIk(MODE_IK); chargerIk(); }
+    if (nom === 'ik') { typeDep(TYPE_DEP); chargerIk(); }
   }
   function versAccueil() {
     if (ECRAN === 'lot' && LOT.some(t => t.inclus) && !confirm('Abandonner les tickets lus sans les enregistrer ?')) return false;
@@ -177,11 +179,18 @@
   }
 
   /* ---------- Scan : une photo, plusieurs photos ou des PDF ---------- */
-  $('inPhoto').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) traiter(f); };
-  $('inFichiers').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) traiter(f); };
+  // Scan sûr = Gemini (via le script Google) ; scan rapide = Tesseract sur l'appareil
+  const fichiersDe = e => { const f = [...e.target.files]; e.target.value = ''; return f; };
+  $('inSur').onchange = e => { const f = fichiersDe(e); if (f.length) traiter(f, 'sur'); };
+  $('inPhoto').onchange = e => { const f = fichiersDe(e); if (f.length) traiter(f, 'rapide'); };
+  $('inFichiers').onchange = e => { const f = fichiersDe(e); if (f.length) traiter(f, CONF && CONF.gemini ? 'sur' : 'rapide'); };
 
-  async function traiter(files) {
+  async function traiter(files, mode) {
     montrer('msgOk', false); montrer('bandeau', false);
+    if (mode === 'sur' && !CONF.gemini) {
+      erreur('Scan sûr pas encore prêt : dans le Google Sheet, menu Notes de frais > Définir la clé Gemini, puis Tester Gemini. En attendant, utilise le scan rapide.');
+      return;
+    }
     attente(true, 'Préparation…', 0);
     SOURCES = []; const unites = [];   // une unité = une image à lire (photo ou page de PDF)
     try {
@@ -189,18 +198,53 @@
         const estPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
         if (estPdf) {
           attente(true, 'Ouverture du PDF…', 0, f.name);
+          const fichier = f.size <= 20 * 1024 * 1024 ? { base64: await enBase64(f), mimeType: 'application/pdf', nom: f.name } : null;
+          const src = SOURCES.push({ nom: f.name, type: 'pdf', fichier }) - 1;
+          if (mode === 'sur') { if (!fichier) throw new Error(f.name + ' : PDF trop lourd (20 Mo au plus)'); unites.push({ src, page: 1 }); continue; }
           const lib = await chargerPdfjs();
           const doc = await lib.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise;
-          const src = SOURCES.push({ nom: f.name, type: 'pdf', fichier: f.size <= 20 * 1024 * 1024 ? { base64: await enBase64(f), mimeType: 'application/pdf', nom: f.name } : null }) - 1;
           for (let p = 1; p <= doc.numPages; p++) unites.push({ src, page: p, doc, pages: doc.numPages });
         } else {
           const im = await chargerImage(f);
-          const archive = redimensionner(im, 1600).toDataURL('image/jpeg', 0.7).split(',')[1];
+          const archive = redimensionner(im, 1600).toDataURL('image/jpeg', 0.75).split(',')[1];
           const src = SOURCES.push({ nom: f.name, type: 'photo', fichier: { base64: archive, mimeType: 'image/jpeg', nom: f.name } }) - 1;
           unites.push({ src, page: 1, image: im });
         }
       }
+      const tickets = mode === 'sur' ? await lireAvecGemini(unites) : await lireSurAppareil(unites);
+      await finirLecture(tickets, unites.length);
+    } catch (e) {
+      erreur('Lecture impossible : ' + e.message);
+    } finally { attente(false); }
+  }
 
+  /* Scan sûr : chaque photo ou PDF est envoyé au script Google, qui le fait lire par Gemini (3 envois à la fois) */
+  async function lireAvecGemini(unites) {
+    const res = new Array(unites.length); let fini = 0, suivant = 0;
+    const libelle = () => unites.length > 1 ? 'Lecture par Gemini… ' + fini + ' sur ' + unites.length : 'Lecture par Gemini…';
+    attente(true, libelle(), 5);
+    const pousse = setInterval(() => { if (unites.length === 1) $('attBarre').style.width = Math.min(90, parseFloat($('attBarre').style.width) + 6) + '%'; }, 500);
+    const ouvrier = async () => {
+      while (suivant < unites.length) {
+        const i = suivant++, u = unites[i], s = SOURCES[u.src];
+        try {
+          const r = await api('lire', { fichier: { base64: s.fichier.base64, mimeType: s.fichier.mimeType } });
+          const lus = (r.tickets || []).map(g => window.Lecture.depuisGemini(g));
+          res[i] = (lus.length ? lus : [{ date: '', fournisseur: '', ht: 0, tva: 0, ttc: 0, taux: '10 %', echec: 'aucun ticket trouvé sur l’image' }])
+            .map(t => Object.assign(t, { src: u.src, page: t.page || 1, multiple: lus.length > 1, texte: '' }));
+        } catch (e) {
+          res[i] = [{ date: '', fournisseur: '', ht: 0, tva: 0, ttc: 0, taux: '10 %', src: u.src, page: 1, echec: e.message }];
+        }
+        fini++; attente(true, libelle(), fini / unites.length * 100);
+      }
+    };
+    try { await Promise.all([ouvrier(), ouvrier(), ouvrier()]); } finally { clearInterval(pousse); }
+    return [].concat(...res);
+  }
+
+  /* Scan rapide : Tesseract sur l'appareil */
+  async function lireSurAppareil(unites) {
+    {
       attente(true, 'Chargement du lecteur de tickets…', 0);
       onLog = m => { if (m && ETAPES[m.status]) attente(true, ETAPES[m.status] + '…', Math.round((m.progress || 0) * 100)); };
       const w = await lecteur();
@@ -230,36 +274,40 @@
           // Plusieurs essais si besoin (autre réglage d'image, photo prise de côté) ; arrêt dès que le total est confirmé par la TVA
           const best = await window.Lecture.meilleureLecture(src, (cv, n) => { essai = n; return lireCanvas(w, cv, avance); }, !u.doc);
           const lus = best.tickets;
-          const connu = lus.length === 1 ? window.Lecture.restaurantConnu(best.texte, CONF.restaurants) : '';
-          if (connu) lus[0].fournisseur = connu;
-          lus.forEach(t => tickets.push(Object.assign(t, { src: u.src, page: u.page, multiple: lus.length > 1 })));
+          lus.forEach(t => tickets.push(Object.assign(t, { src: u.src, page: u.page, multiple: lus.length > 1, texte: lus.length === 1 ? best.texte : '' })));
         } catch (e) {
           tickets.push({ date: '', fournisseur: '', ht: 0, tva: 0, ttc: 0, taux: '10 %', src: u.src, page: u.page, echec: e.message });
         }
       }
+      return tickets;
+    }
+  }
 
-      tickets.forEach(t => {
-        if (!t.date && JOUR_CIBLE && unites.length === 1) t.date = JOUR_CIBLE;
-        t.alerte = t.echec ? 'Lecture impossible (' + t.echec + ') : saisis les montants, le justificatif sera gardé.' :
-          !t.ttc ? 'Montant non trouvé : saisis-le, ou reprends la photo bien à plat.' :
-          !t.date ? 'Date non trouvée : saisis-la.' :
-          t.estime ? 'TVA non lue sur le ticket : calculée à 10 %, à vérifier.' :
-          t.partiel ? 'Le détail de TVA lu ne retombe pas sur le total : vérifie HT et TVA.' : '';
-        t.categorie = CONF.categories[0].nom; t.commentaire = ''; t.justificatif = true;
-      });
-      JOUR_CIBLE = '';
+  /* Après lecture : noms corrigés grâce à l'apprentissage, catégorie, alertes, doublons, puis écran de validation */
+  const categorieDuType = type => (CONF.categories.find(c => c.type === type) || CONF.categories.find(c => c.type === 'repas') || CONF.categories[0]).nom;
+  async function finirLecture(tickets, nbUnites) {
+    tickets.forEach(t => {
+      if (!t.date && JOUR_CIBLE && nbUnites === 1) t.date = JOUR_CIBLE;
+      t.nomLu = t.fournisseur || '';
+      t.fournisseur = window.Lecture.corrigerNom(t.nomLu, t.texte || t.nomLu, CONF.restaurants, CONF.alias);
+      t.alerte = t.echec ? 'Lecture impossible (' + t.echec + ') : saisis les montants, le justificatif sera gardé.' :
+        !t.ttc ? 'Montant non trouvé : saisis-le, ou reprends la photo bien à plat.' :
+        !t.date ? 'Date non trouvée : saisis-la.' :
+        t.estime ? 'TVA non lue sur le ticket : calculée à 10 %, à vérifier.' :
+        t.partiel ? 'Le détail de TVA lu ne retombe pas sur le total : vérifie HT et TVA.' : '';
+      t.categorie = categorieDuType(t.type || 'repas'); t.commentaire = ''; t.justificatif = true;
+      delete t.texte;
+    });
+    JOUR_CIBLE = '';
 
-      attente(true, 'Vérification des doublons…', 100);
-      let marques = tickets;
-      try { marques = (await api('doublons', { tickets: tickets.map(t => ({ date: t.date, ttc: t.ttc })) })).tickets.map((d, i) => Object.assign(tickets[i], { doublon: d.doublon })); }
-      catch (e) { /* sans réseau : pas de contrôle des doublons */ }
-      // Doublons dans le même envoi (même ticket scanné deux fois)
-      const vus = {};
-      marques.forEach(t => { const k = t.date + '|' + t.ttc; if (t.date && t.ttc) { if (vus[k]) t.doublon = true; vus[k] = true; } });
-      afficherLot(marques);
-    } catch (e) {
-      erreur('Lecture impossible : ' + e.message);
-    } finally { attente(false); }
+    attente(true, 'Vérification des doublons…', 100);
+    let marques = tickets;
+    try { marques = (await api('doublons', { tickets: tickets.map(t => ({ date: t.date, ttc: t.ttc })) })).tickets.map((d, i) => Object.assign(tickets[i], { doublon: d.doublon })); }
+    catch (e) { /* sans réseau : pas de contrôle des doublons */ }
+    // Doublons dans le même envoi (même ticket scanné deux fois)
+    const vus = {};
+    marques.forEach(t => { const k = t.date + '|' + t.ttc; if (t.date && t.ttc) { if (vus[k]) t.doublon = true; vus[k] = true; } });
+    afficherLot(marques);
   }
 
   /* ---------- Saisie sans justificatif ---------- */
@@ -271,6 +319,11 @@
   }
 
   /* ---------- Écran de validation ---------- */
+  const compteDe = nom => (CONF.categories.find(c => c.nom === nom) || {}).compte || CONF.compteCharge;
+  const apprisIci = (lu, nom) => {
+    CONF.alias = (CONF.alias || []).filter(a => a.lu.toLowerCase() !== lu.toLowerCase());
+    CONF.alias.push({ lu, nom });
+  };
   function afficherLot(tickets) {
     LOT = tickets.map(t => Object.assign(t, { inclus: !t.doublon }));
     if (ECRAN !== 'lot') aller('lot');
@@ -289,7 +342,7 @@
         '<div><label class="champ">Catégorie</label><select data-k="categorie">' + cats + '</select></div></div>' +
         '<label class="champ">Nom du restaurant</label><input data-k="fournisseur" list="dlResto" autocomplete="off" placeholder="À compléter si non lu" value="' + esc(t.fournisseur) + '">' +
         '<div class="ligne3">' +
-        '<div><label class="champ">HT <span class="compte">' + esc(CONF.compteCharge) + '</span></label><input inputmode="decimal" placeholder="0,00" data-k="ht" value="' + fxv(t.ht) + '"></div>' +
+        '<div><label class="champ">HT <span class="compte cc">' + esc(compteDe(t.categorie)) + '</span></label><input inputmode="decimal" placeholder="0,00" data-k="ht" value="' + fxv(t.ht) + '"></div>' +
         '<div><label class="champ">TVA <span class="compte">' + esc(CONF.compteTva) + '</span></label><input inputmode="decimal" placeholder="0,00" data-k="tva" value="' + fxv(t.tva) + '"></div>' +
         '<div><label class="champ">TTC <span class="compte">' + esc(CONF.compteTiers) + '</span></label><input inputmode="decimal" placeholder="0,00" data-k="ttc" value="' + fxv(t.ttc) + '"></div>' +
         '</div><label class="champ">Commentaire (invités, objet…)</label><input data-k="commentaire" value="' + esc(t.commentaire) + '"></div>';
@@ -311,7 +364,10 @@
         t.ht = Math.round(t.ttc / (1 + r) * 100) / 100; t.tva = Math.round((t.ttc - t.ht) * 100) / 100;
         carte.querySelector('[data-k="ht"]').value = fxv(t.ht); carte.querySelector('[data-k="tva"]').value = fxv(t.tva);
       }
-    } else t[k] = el.value;
+    } else {
+      t[k] = el.value;
+      if (k === 'categorie') carte.querySelector('.cc').textContent = compteDe(t.categorie);
+    }
     totalLot();
   });
   // En entrant dans une case de montant, son contenu est sélectionné : on tape directement le bon chiffre
@@ -344,7 +400,7 @@
         n++; attente(true, 'Enregistrement dans le classeur…', (n - 1) / groupes.size * 100, 'Envoi ' + n + ' sur ' + groupes.size);
         const s = SOURCES[src];
         const r = await api('enregistrer', {
-          tickets: liste.map(t => ({ date: t.date, fournisseur: (t.fournisseur || '').trim(), categorie: t.categorie, ht: t.ht, tva: t.tva, ttc: t.ttc,
+          tickets: liste.map(t => ({ date: t.date, fournisseur: (t.fournisseur || '').trim(), nomLu: t.nomLu || '', categorie: t.categorie, ht: t.ht, tva: t.tva, ttc: t.ttc,
             taux: t.taux, commentaire: (t.commentaire || '').trim(), justificatif: t.justificatif !== false, page: t.page })),
           fichier: s ? s.fichier : null
         });
@@ -352,7 +408,11 @@
         liste.forEach(t => t.inclus = false);   // déjà envoyés : pas de double envoi si un envoi suivant échoue
       }
       // Nouveaux noms de restaurants : proposés dès la prochaine saisie
-      sel.forEach(t => { const n = (t.fournisseur || '').trim(); if (n && CONF.restaurants && CONF.restaurants.indexOf(n) < 0) CONF.restaurants.push(n); });
+      sel.forEach(t => {
+        const n = (t.fournisseur || '').trim();
+        if (n && CONF.restaurants && CONF.restaurants.indexOf(n) < 0) CONF.restaurants.push(n);
+        if (n && t.nomLu && t.nomLu !== n) apprisIci(t.nomLu, n);   // le script l'a retenu aussi
+      });
       $('dlResto').innerHTML = (CONF.restaurants || []).map(n => '<option value="' + esc(n) + '">').join('');
       LOT = []; SOURCES = [];
       $('msgOk').textContent = envoyes + ' ticket(s) enregistré(s) dans le classeur, ' + eur(ttc) + ' TTC.'; montrer('msgOk', true);
@@ -410,10 +470,12 @@
       const r = await api('synthese', { periode, mois: periode });
       const ik = r.ik || { nb: 0, km: 0, montant: 0 };
       const total = r.total != null ? r.total : r.ttc;
-      $('sChiffres').innerHTML = '<div>Tickets<b>' + r.nb + '</b></div><div>Sans justificatif<b>' + r.sansJustif + '</b></div>' +
-        '<div>HT<b>' + eur(r.ht) + '</b></div><div>TVA<b>' + eur(r.tva) + '</b></div>' +
-        '<div>Tickets TTC<b>' + eur(r.ttc) + '</b></div>' +
+      const repas = r.repas != null ? r.repas : r.ttc, nbRepas = r.nbRepas != null ? r.nbRepas : r.nb;
+      $('sChiffres').innerHTML = '<div>Repas<b>' + eur(repas) + '</b><span>' + nbRepas + ' ticket' + (nbRepas > 1 ? 's' : '') + '</span></div>' +
+        '<div>Péage, hôtel, avion<b>' + eur(r.frais || 0) + '</b><span>' + (r.nbFrais || 0) + ' justificatif' + (r.nbFrais > 1 ? 's' : '') + '</span></div>' +
         '<div>Indemnités km<b>' + eur(ik.montant) + '</b><span>' + ik.km.toLocaleString('fr-FR') + ' km</span></div>' +
+        '<div>Sans justificatif<b>' + r.sansJustif + '</b></div>' +
+        '<div>HT<b>' + eur(r.ht) + '</b></div><div>TVA<b>' + eur(r.tva) + '</b></div>' +
         '<div class="total">Total à rembourser<b>' + eur(total) + '</b></div>';
 
       // Graphique des 12 mois de l'année
@@ -437,7 +499,9 @@
         : '<tr><td>Rien sur cette période.</td></tr>';
       afficherEtatExport(r.exportJp);
       const marque = x => x.exporte ? '<div class="exporte">✓ ' + esc(x.exporte.split(' ')[0]) + '</div>' : '';
-      $('sTk').innerHTML = r.tickets.length ? r.tickets.map(t => '<tr><td>' + jjmm(t.date) + '</td><td>' + esc(t.fournisseur) +
+      $('sTk').innerHTML = r.tickets.length ? r.tickets.map(t => '<tr><td>' + jjmm(t.date) + '</td><td>' + esc(t.fournisseur || '(sans nom)') +
+        ' <button class="crayon" data-ligne="' + t.ligne + '" data-nom="' + esc(t.fournisseur) + '" aria-label="Corriger le nom">✏️</button>' +
+        (t.type && t.type !== 'repas' ? ' <span class="etiquette">' + esc(t.categorie) + '</span>' : '') +
         (t.justificatif ? '' : ' <span class="rouge">(sans justif.)</span>') + marque(t) +
         (t.photo ? ' · <a href="' + esc(t.photo) + '" target="_blank" rel="noopener">voir</a>' : '') + '</td><td class="n">' + eur(t.ttc) + '</td></tr>').join('')
         : '<tr><td class="petit">Aucun ticket.</td></tr>';
@@ -447,6 +511,26 @@
     } catch (e) { erreur('Chargement impossible : ' + e.message); }
     finally { attente(false); }
   }
+
+  /* Correction du nom d'un ticket enregistré ; l'ancien nom est retenu pour corriger les scans suivants */
+  $('sTk').addEventListener('click', async e => {
+    const b = e.target.closest('.crayon'); if (!b) return;
+    const ancien = b.dataset.nom || '';
+    const nouveau = (prompt('Nom du restaurant', ancien) || '').trim();
+    if (!nouveau || nouveau === ancien) return;
+    const tous = !!ancien && confirm('Renommer aussi tous les autres tickets nommés « ' + ancien + ' » (toutes périodes) ?\nOK : tous · Annuler : celui-ci seulement');
+    attente(true, 'Correction…', 60);
+    try {
+      const r = await api('renommer', { ligne: +b.dataset.ligne, ancien, nouveau, tous });
+      if (ancien) apprisIci(ancien, nouveau);
+      if (CONF.restaurants.indexOf(nouveau) < 0) CONF.restaurants.push(nouveau);
+      $('dlResto').innerHTML = CONF.restaurants.map(n => '<option value="' + esc(n) + '">').join('');
+      await chargerSynthese();
+      const ok = document.createElement('div'); ok.className = 'info ok'; ok.textContent = r.nb + ' ticket(s) renommé(s) en « ' + nouveau + ' ».';
+      $('sChiffres').before(ok); setTimeout(() => ok.remove(), 4000);
+    } catch (err) { erreur('Correction impossible : ' + err.message); }
+    finally { attente(false); }
+  });
 
   /* ---------- Export JePilote : fichier Excel du mois, à importer dans Export / Import > Import > Documents ---------- */
   let EXPORT_JP = null;
@@ -484,12 +568,18 @@
     finally { attente(false); }
   };
 
-  /* Barres empilées par mois : tickets en bas, indemnités km au-dessus. SVG simple, sans bibliothèque. */
-  const COUL = { tickets: '#1aa3a3', ik: '#1f4e79' };
+  /* Barres empilées par mois : repas en bas, puis péage / hôtel / avion, puis indemnités km. SVG simple, sans bibliothèque.
+     Couleurs : les trois premières teintes de la palette catégorielle de référence (contrôlée pour le daltonisme). */
+  const SERIES = [
+    { k: 'tickets', nom: 'Repas (TTC)', court: 'Repas', coul: '#2a78d6' },
+    { k: 'frais', nom: 'Péage, hôtel, avion', court: 'Frais', coul: '#eb6834' },
+    { k: 'ik', nom: 'Indemnités km', court: 'Ind. km', coul: '#1baf7a' }
+  ];
   function graphique(parMois, periode) {
     // Dessiné à la largeur réelle de l'écran : les textes gardent leur taille sur téléphone
     const W = Math.max(280, Math.round($('sGraph').clientWidth || 340)), H = 210, g = 44, d = 4, h = 22, b = 24, pw = W - g - d, ph = H - h - b;
-    const totaux = parMois.map(m => m.tickets + m.ik), max = Math.max(...totaux);
+    parMois.forEach(m => SERIES.forEach(se => { m[se.k] = Number(m[se.k]) || 0; }));
+    const totaux = parMois.map(m => SERIES.reduce((a, se) => a + m[se.k], 0)), max = Math.max(...totaux);
     const pas = [5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000].find(p => max / p <= 4) || 20000;
     const haut = Math.max(pas, Math.ceil(max / pas) * pas), y = v => h + ph - v / haut * ph;
     const bande = pw / 12, lb = Math.min(28, bande * 0.62);
@@ -507,17 +597,22 @@
     };
     parMois.forEach((m, i) => {
       const x = g + i * bande + (bande - lb) / 2, sel = m.mois === periode;
-      const yT = y(m.tickets), yI = y(m.tickets + m.ik);
-      s += barre(x, yT, y(0), COUL.tickets, !m.ik);
-      if (m.ik) s += barre(x, yI, m.tickets ? yT - 2 : y(0), COUL.ik, true);   // 2 px d'écart entre les deux segments
-      if (sel && totaux[i]) s += '<text x="' + (x + lb / 2) + '" y="' + (yI - 6) + '" class="val" text-anchor="middle">' + eur0(totaux[i]) + '</text>';
+      // Segments empilés de bas en haut, 2 px d'écart entre deux segments, arrondi sur le dernier seulement
+      const presents = SERIES.filter(se => m[se.k] > 0);
+      let cumul = 0, yHaut = y(0);
+      presents.forEach((se, j) => {
+        const bas = cumul ? y(cumul) - 2 : y(0);
+        cumul += m[se.k]; yHaut = y(cumul);
+        s += barre(x, yHaut, bas, se.coul, j === presents.length - 1);
+      });
+      if (sel && totaux[i]) s += '<text x="' + (x + lb / 2) + '" y="' + (yHaut - 6) + '" class="val" text-anchor="middle">' + eur0(totaux[i]) + '</text>';
       s += '<text x="' + (g + i * bande + bande / 2) + '" y="' + (H - 7) + '" class="axe' + (sel ? ' sel' : '') + '" text-anchor="middle">' + MOIS[i].charAt(0).toUpperCase() + '</text>' +
         '<rect x="' + (g + i * bande) + '" y="' + h + '" width="' + bande + '" height="' + (ph + b) + '" class="zone" data-i="' + i + '"/>';
     });
     s += '</svg>';
-    const legende = '<div class="legende"><span><i style="background:' + COUL.tickets + '"></i>Tickets (TTC)</span><span><i style="background:' + COUL.ik + '"></i>Indemnités km</span></div>';
-    const tableau = '<details><summary>Voir les chiffres</summary><table><tr><th>Mois</th><th class="n">Tickets</th><th class="n">Ind. km</th><th class="n">Total</th></tr>' +
-      parMois.map((m, i) => '<tr><td>' + MOIS[i] + '</td><td class="n">' + eur(m.tickets) + '</td><td class="n">' + eur(m.ik) + '</td><td class="n">' + eur(totaux[i]) + '</td></tr>').join('') + '</table></details>';
+    const legende = '<div class="legende">' + SERIES.map(se => '<span><i style="background:' + se.coul + '"></i>' + se.nom + '</span>').join('') + '</div>';
+    const tableau = '<details><summary>Voir les chiffres</summary><table><tr><th>Mois</th>' + SERIES.map(se => '<th class="n">' + se.court + '</th>').join('') + '<th class="n">Total</th></tr>' +
+      parMois.map((m, i) => '<tr><td>' + MOIS[i] + '</td>' + SERIES.map(se => '<td class="n">' + eur(m[se.k]) + '</td>').join('') + '<td class="n">' + eur(totaux[i]) + '</td></tr>').join('') + '</table></details>';
     GRAPH_DONNEES = parMois;
     return legende + '<div class="graph-zone">' + s + '<div class="bulle cache" id="bulle"></div></div>' + tableau;
   }
@@ -529,9 +624,8 @@
     if (!m || !el) return;
     zone.querySelectorAll('.zone').forEach(r => r.classList.toggle('on', r === z));
     el.innerHTML = '<b>' + MOIS[+m.mois.slice(5, 7) - 1] + ' ' + m.mois.slice(0, 4) + '</b>' +
-      '<div><i style="background:' + COUL.tickets + '"></i>Tickets <span>' + eur(m.tickets) + '</span></div>' +
-      '<div><i style="background:' + COUL.ik + '"></i>Indemnités km <span>' + eur(m.ik) + '</span></div>' +
-      '<div class="t">Total <span>' + eur(m.tickets + m.ik) + '</span></div>';
+      SERIES.map(se => '<div><i style="background:' + se.coul + '"></i>' + se.nom + ' <span>' + eur(m[se.k]) + '</span></div>').join('') +
+      '<div class="t">Total <span>' + eur(SERIES.reduce((a, se) => a + (m[se.k] || 0), 0)) + '</span></div>';
     montrer('bulle', true);
     const rz = zone.getBoundingClientRect(), rr = z.getBoundingClientRect();
     const x = rr.left - rz.left + rr.width / 2, w = el.offsetWidth;
@@ -541,41 +635,108 @@
   $('sGraph').addEventListener('click', bulle);
   $('sGraph').addEventListener('pointerleave', () => { montrer('bulle', false); $('sGraph').querySelectorAll('.zone.on').forEach(r => r.classList.remove('on')); });
 
-  /* ---------- Indemnités kilométriques : un trajet ou un global du mois ---------- */
-  let MODE_IK = 'trajet', IK_MOIS = [];
-  document.querySelectorAll('.bascule button').forEach(b => b.onclick = () => { modeIk(b.dataset.mode); chargerIk(); });
+  /* ---------- Déplacements : indemnités km (un trajet ou un global du mois), péage, hôtel, avion ---------- */
+  let TYPE_DEP = 'km', MODE_IK = 'trajet', IK_MOIS = [], FRAIS_MOIS = [], FR_PHOTO = null;
+  const FRAIS = {
+    peage: { libelle: 'Trajet ou autoroute', exemple: 'Ex. A63 Bordeaux → Bayonne', taux: '20' },
+    hotel: { libelle: 'Hôtel et ville', exemple: 'Ex. Ibis Toulouse centre, 2 nuits', taux: '10' },
+    avion: { libelle: 'Vol ou trajet', exemple: 'Ex. Bordeaux → Paris Orly', taux: '10' }
+  };
+  const catFrais = type => CONF.categories.find(c => c.type === type) || { nom: { peage: 'Péage', hotel: 'Hôtel', avion: 'Billet d\'avion' }[type], compte: CONF.compteCharge };
+  document.querySelectorAll('#typeDep button').forEach(b => b.onclick = () => { typeDep(b.dataset.type); chargerIk(); });
+  document.querySelectorAll('#basculeKm button').forEach(b => b.onclick = () => { modeIk(b.dataset.mode); chargerIk(); });
+  function typeDep(type) {
+    TYPE_DEP = type;
+    document.querySelectorAll('#typeDep button').forEach(b => b.classList.toggle('on', b.dataset.type === type));
+    montrer('blocKm', type === 'km'); montrer('blocFrais', type !== 'km'); montrer('frErr', false);
+    if (type === 'km') return modeIk(MODE_IK);
+    const f = FRAIS[type];
+    $('frLibelleTitre').textContent = f.libelle; $('frLibelle').placeholder = f.exemple; $('frTaux').value = f.taux;
+    calculFrais();
+  }
   function modeIk(mode) {
     MODE_IK = mode;
-    document.querySelectorAll('.bascule button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+    document.querySelectorAll('#basculeKm button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
     montrer('ikTrajet', mode === 'trajet'); montrer('ikMoisBloc', mode === 'mois'); montrer('ikErr', false);
     calculIk();
   }
   const kmSaisis = () => MODE_IK === 'mois' ? num($('ikKmMois').value) : num($('ikKm').value) * ($('ikAR').checked ? 2 : 1);
-  const moisIk = () => MODE_IK === 'mois' ? $('ikMois').value : ($('ikDate').value || '').slice(0, 7);
+  const moisIk = () => TYPE_DEP !== 'km' ? ($('frDate').value || '').slice(0, 7) : MODE_IK === 'mois' ? $('ikMois').value : ($('ikDate').value || '').slice(0, 7);
   function calculIk() {
     const km = kmSaisis(), taux = CONF ? Number(CONF.tauxIk) || 0 : 0;
-    $('ikCalcul').textContent = km.toLocaleString('fr-FR') + ' km × ' + taux.toLocaleString('fr-FR', { minimumFractionDigits: 3 }) + ' €';
+    $('ikCalcul').textContent = km.toLocaleString('fr-FR') + ' km × ' + taux.toLocaleString('fr-FR', { minimumFractionDigits: 3 }) + ' € · compte ' + (CONF ? CONF.compteIk : '');
     $('ikMontant').textContent = eur(Math.round(km * taux * 100) / 100);
   }
   ['ikKm', 'ikKmMois', 'ikAR'].forEach(id => $(id).addEventListener('input', calculIk));
-  ['ikDate', 'ikMois'].forEach(id => $(id).addEventListener('change', () => chargerIk()));
+  ['ikDate', 'ikMois', 'frDate'].forEach(id => $(id).addEventListener('change', () => chargerIk()));
+
+  /* Péage, hôtel, avion : montant TTC et taux -> HT et TVA */
+  function montantsFrais() {
+    const ttc = num($('frTtc').value), r = Number($('frTaux').value) / 100;
+    const ht = Math.round(ttc / (1 + r) * 100) / 100;
+    return { ttc, ht, tva: Math.round((ttc - ht) * 100) / 100, taux: String($('frTaux').value).replace('.', ',') + ' %' };
+  }
+  function calculFrais() {
+    if (!CONF || TYPE_DEP === 'km') return;
+    const m = montantsFrais();
+    $('frCalcul').textContent = 'HT ' + eur(m.ht) + ' · TVA ' + eur(m.tva) + ' · compte ' + catFrais(TYPE_DEP).compte;
+    $('frMontant').textContent = eur(m.ttc);
+  }
+  ['frTtc', 'frTaux'].forEach(id => $(id).addEventListener('input', calculFrais));
+  $('frTtc').addEventListener('focus', e => setTimeout(() => e.target.select(), 0));
+  $('frPhoto').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try {
+      FR_PHOTO = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)
+        ? { base64: await enBase64(f), mimeType: 'application/pdf', nom: f.name }
+        : { base64: redimensionner(await chargerImage(f), 1600).toDataURL('image/jpeg', 0.75).split(',')[1], mimeType: 'image/jpeg', nom: f.name };
+      $('frPhotoBtn').firstChild.textContent = '✓ Justificatif joint ';
+    } catch (err) { erreur(err.message); }
+  };
 
   async function chargerIk() {
     const ym = moisIk(); if (!/^\d{4}-\d{2}$/.test(ym)) return;
-    $('ikListeTitre').textContent = 'Saisies de ' + nomPeriode(ym);
+    $('ikListeTitre').textContent = 'Déplacements de ' + nomPeriode(ym);
     try {
-      IK_MOIS = (await api('ik', { mois: ym })).liste || [];
+      const r = await api('deplacements', { mois: ym });
+      IK_MOIS = r.ik || []; FRAIS_MOIS = r.frais || [];
       const tot = IK_MOIS.reduce((a, k) => ({ km: a.km + k.km, m: a.m + k.montant }), { km: 0, m: 0 });
-      $('ikListe').innerHTML = IK_MOIS.length
-        ? IK_MOIS.map(k => '<tr><td>' + jjmm(k.date) + '</td><td>' + esc(k.trajet) + (k.commentaire ? '<div class="petit">' + esc(k.commentaire) + '</div>' : '') +
-            '</td><td class="n">' + k.km.toLocaleString('fr-FR') + ' km<div class="petit">' + eur(k.montant) + '</div></td></tr>').join('') +
-          '<tr class="tot"><td></td><td>Total</td><td class="n">' + tot.km.toLocaleString('fr-FR') + ' km<div>' + eur(tot.m) + '</div></td></tr>'
+      const totF = FRAIS_MOIS.reduce((a, t) => a + t.ttc, 0);
+      const lignes = IK_MOIS.map(k => ({ date: k.date, html: '<td>' + jjmm(k.date) + '</td><td>🚗 ' + esc(k.trajet) + (k.commentaire ? '<div class="petit">' + esc(k.commentaire) + '</div>' : '') +
+          '</td><td class="n">' + k.km.toLocaleString('fr-FR') + ' km<div class="petit">' + eur(k.montant) + '</div></td>' }))
+        .concat(FRAIS_MOIS.map(t => ({ date: t.date, html: '<td>' + jjmm(t.date) + '</td><td>' + ({ peage: '🛣️ ', hotel: '🏨 ', avion: '✈️ ' }[t.type] || '') + esc(t.fournisseur) +
+          (t.commentaire ? '<div class="petit">' + esc(t.commentaire) + '</div>' : '') + '</td><td class="n">' + eur(t.ttc) + '<div class="petit">' + esc(t.categorie) + '</div></td>' })))
+        .sort((a, b) => a.date < b.date ? -1 : 1);
+      $('ikListe').innerHTML = lignes.length
+        ? lignes.map(l => '<tr>' + l.html + '</tr>').join('') +
+          '<tr class="tot"><td></td><td>Total</td><td class="n">' + (IK_MOIS.length ? tot.km.toLocaleString('fr-FR') + ' km · ' + eur(tot.m) : '') +
+          (IK_MOIS.length && FRAIS_MOIS.length ? '<br>' : '') + (FRAIS_MOIS.length ? 'Frais ' + eur(totF) : '') + '</td></tr>'
         : '<tr><td class="petit">Rien de saisi ce mois-ci.</td></tr>';
-      // Trajets déjà saisis : proposés pour aller plus vite
+      // Trajets et libellés déjà saisis : proposés pour aller plus vite
       const trajets = [...new Set(IK_MOIS.filter(k => k.type !== 'Global du mois').map(k => k.trajet.replace(/ \(aller-retour\)$/, '')))];
       $('dlTrajets').innerHTML = trajets.map(t => '<option value="' + esc(t) + '">').join('');
+      $('dlFrais').innerHTML = [...new Set(FRAIS_MOIS.filter(t => t.type === TYPE_DEP).map(t => t.fournisseur))].map(t => '<option value="' + esc(t) + '">').join('');
     } catch (e) { $('ikListe').innerHTML = '<tr><td class="rouge">' + esc(e.message) + '</td></tr>'; }
   }
+
+  $('frSave').onclick = async () => {
+    const m = montantsFrais(), cat = catFrais(TYPE_DEP), date = $('frDate').value, lib = $('frLibelle').value.trim();
+    const err = !date ? 'Indique la date.' : !(m.ttc > 0) ? 'Indique le montant TTC.' : !lib ? 'Indique le ' + FRAIS[TYPE_DEP].libelle.toLowerCase() + '.' : '';
+    $('frErr').textContent = err; montrer('frErr', !!err);
+    if (err) return;
+    attente(true, 'Enregistrement…', 60);
+    try {
+      await api('enregistrer', { tickets: [{ date, fournisseur: lib, categorie: cat.nom, ht: m.ht, tva: m.tva, ttc: m.ttc, taux: m.taux,
+        commentaire: $('frCom').value.trim(), justificatif: !!FR_PHOTO, page: 1 }], fichier: FR_PHOTO });
+      $('frTtc').value = $('frLibelle').value = $('frCom').value = ''; FR_PHOTO = null; $('frPhotoBtn').firstChild.textContent = '📷 Photo';
+      calculFrais();
+      await chargerIk();
+      attente(false);
+      const ok = document.createElement('div'); ok.className = 'info ok'; ok.textContent = cat.nom + ' enregistré : ' + eur(m.ttc) + ' TTC, compte ' + cat.compte + '.';
+      $('frSave').after(ok); setTimeout(() => ok.remove(), 4000);
+    } catch (e) { $('frErr').textContent = 'Enregistrement impossible : ' + e.message; montrer('frErr', true); }
+    finally { attente(false); }
+  };
 
   $('ikSave').onclick = async () => {
     const global = MODE_IK === 'mois', km = kmSaisis();

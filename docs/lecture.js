@@ -78,7 +78,26 @@
   const TOTAL = /TOTA[L1I!|]|T\.?\s?T\.?\s?C|A\s?PAYER|À\s?PAYER|MONTANT|SOLDE|JUSTIFICATIF\b|\bCB\b|CARTE|ESP[EÈ]CES|R[EÈ]GLEMENT/;
   const LIGNE_HT = /\bH\.?\s?T\.?\b|HORS\s*TAXE|HTVA|T[VUY]A|TOTA\S*\s*[:.\-]?\s*(?:H|IT|1T|NT|HT)\b/;
 
-  function ticketParse(txt) {
+  /* Nom de l'établissement : une des premières lignes, qui n'est ni une adresse, ni une ville, ni une mention légale.
+     Avec les positions (pos), la ligne imprimée en plus gros est préférée (l'enseigne l'est souvent). */
+  const EXCLUS_NOM = /TICKET|FACTURE|NOTE|TABLE|SERVEUR|SERVI|CAISSE|DATE|\bTEL|TÉL|PHONE|SIRET|SIREN|\bAPE\b|\bNAF\b|T[VUY]A|RCS|\bRUE\b|AVENUE|\bAV\b|\bBD\b|BOULEVARD|\bPLACE\b|\bPL\b|ROUTE|\bRTE\b|CHEMIN|\bQUAI\b|\bCOURS\b|ALL[EÉ]ES?\b|IMPASSE|PARVIS|ESPLANADE|\bZA\b|\bZI\b|\bZAC\b|CEDEX|\bBP\b|CENTRE\s*COM|COPIE|CLIENT|BIENVENUE|MERCI|WWW|HTTP|\.COM|\.FR|@|COMMANDE|COUVERTS?\b|OUVERT|HORAIRE/;
+  function estNom(l) {
+    const u = l.toUpperCase();
+    const lettres = (l.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+    return lettres >= 2 && lettres >= l.replace(/\s/g, '').length * 0.6 && /[A-Za-zÀ-ÿ]{2,}/.test(l) &&
+      !EXCLUS_NOM.test(u) && !/\d{5}/.test(l);   // adresse (rue, cours, code postal…) écartée par les mots ci-dessus
+  }
+  const propreNom = l => l.replace(/[^A-Za-zÀ-ÿ0-9'&\- ]/g, ' ').replace(/^[\s\d\-]+/, '').replace(/\s+/g, ' ').trim()
+    .toLowerCase().replace(/(^|[\s'\-])([a-zà-ÿ])/g, (m, a, b) => a + b.toUpperCase());
+  // pos (positions des lignes) est accepté pour plus tard ; la taille des lettres trompait (logos mal lus)
+  function nomEtablissement(brut, pos) {
+    for (const l of String(brut || '').split(/\n/).map(x => x.trim()).filter(Boolean).slice(0, 8)) {
+      if (estNom(l) && /[A-Za-zÀ-ÿ]{4,}/.test(l)) return propreNom(l);
+    }
+    return '';
+  }
+
+  function ticketParse(txt, pos) {
     const brut = String(txt || '');
     const T = brut.toUpperCase()
       .replace(/€/g, ' EUR ')
@@ -173,8 +192,36 @@
     let ttc = ttcCle || (S && present(S) ? S : 0) || S;
     if (!ttc) tous.forEach(v => { if (v > ttc && v < 1000) ttc = v; });   // dernier recours : le plus grand montant
 
+    /* Lignes étiquetées « TOTAL HT », « TOTAL TVA », « TOTAL TTC » : prioritaires sur le détail (plusieurs taux, plusieurs articles) */
+    const etiquette = (re) => {
+      for (let i = 0; i < lignes.length; i++) {
+        const l = lignes[i];
+        if (!re.test(l) || /%/.test(l)) continue;
+        const m = surLigneTotal(l, i);
+        if (m.length) return m[m.length - 1];
+      }
+      return 0;
+    };
+    const tTTC = etiquette(/TOTA\S*\s*[:.\-]?\s*T\.?\s?T\.?\s?C|NET\s*[AÀ]\s*PAYER|MONTANT\s*T\.?\s?T\.?\s?C|T\.?\s?T\.?\s?C\s*TOTAL/);
+    const tHT = etiquette(/TOTA\S*\s*[:.\-]?\s*(?:H\.?\s?T|HORS|IT|1T|NT)\b|MONTANT\s*H\.?\s?T|\bH\.?T\.?\s*TOTAL/);
+    const tTVA = etiquette(/TOTA\S*\s*[:.\-]?\s*T[VUY]A|MONTANT\s*(?:DE\s*LA\s*)?T[VUY]A|T[VUY]A\s*TOTAL/);
+    const plausible = (h, v) => h > 0 && v >= 0 && v <= h * 0.201 + 0.01;
+    let lab = null;
+    if (tHT && tTVA && tTTC && Math.abs(tHT + tTVA - tTTC) <= 0.02 && plausible(tHT, tTVA)) lab = { ht: tHT, tva: tTVA, ttc: tTTC };
+    else if (tTTC && tHT && plausible(tHT, r2(tTTC - tHT))) lab = { ht: tHT, tva: r2(tTTC - tHT), ttc: tTTC };
+    else if (tTTC && tTVA && plausible(r2(tTTC - tTVA), tTVA)) lab = { ht: r2(tTTC - tTVA), tva: tTVA, ttc: tTTC };
+    else if (tHT && tTVA && plausible(tHT, tTVA)) lab = { ht: tHT, tva: tTVA, ttc: r2(tHT + tTVA) };
+    if (lab && !(lab.ttc > 0.5 && lab.ttc < 2000)) lab = null;
+
     let ht, tva, taux, estime = false, coherent = false;
-    if (det.length) {
+    if (lab) {
+      // Totaux étiquetés cohérents entre eux : ils font foi. Taux : ceux du détail s'ils sont lus, sinon déduits du rapport TVA / HT
+      ttc = lab.ttc; ht = lab.ht; tva = lab.tva; coherent = true;
+      const eff = ht ? tva / ht : 0;
+      const proche = [5.5, 10, 20].find(x => Math.abs(eff * 100 - x) < 0.5);
+      taux = det.length ? det.map(d => String(d.taux).replace('.', ',') + ' %').join(' / ') :
+        !tva ? '0 %' : proche ? String(proche).replace('.', ',') + ' %' : eff < 0.1 ? '5,5 % / 10 %' : '10 % / 20 %';
+    } else if (det.length) {
       ht = r2(det.reduce((s, d) => s + d.ht, 0));
       tva = r2(det.reduce((s, d) => s + d.tva, 0));
       taux = det.map(d => String(d.taux).replace('.', ',') + ' %').join(' / ');
@@ -185,16 +232,7 @@
       ht = r2(ttc / 1.1); tva = r2(ttc - ht); taux = '10 % (estimé)'; estime = true;
     }
 
-    const exclus = /TICKET|FACTURE|NOTE|TABLE|SERVEUR|SERVI|CAISSE|DATE|TEL|TÉL|SIRET|SIREN|TVA|RCS|RUE|AVENUE|AV\.|BD|BOULEVARD|PLACE|ROUTE|CHEMIN|QUAI|COPIE|CLIENT|BIENVENUE|MERCI|WWW|HTTP|@/;
-    let fournisseur = '';
-    for (const l of brut.split(/\n/).map(x => x.trim()).filter(Boolean).slice(0, 6)) {
-      const lettres = (l.match(/[A-Za-zÀ-ÿ]/g) || []).length;
-      if (lettres >= 3 && lettres >= l.replace(/\s/g, '').length * 0.6 && /[A-Za-zÀ-ÿ]{4,}/.test(l) && !exclus.test(l.toUpperCase()) && !/\d{5}/.test(l)) {
-        fournisseur = l.replace(/[^A-Za-zÀ-ÿ0-9'&\- ]/g, ' ').replace(/\s+/g, ' ').trim()
-          .toLowerCase().replace(/(^|[\s'\-])([a-zà-ÿ])/g, (m, a, b) => a + b.toUpperCase());
-        break;
-      }
-    }
+    const fournisseur = nomEtablissement(brut, pos);
 
     if (!(ttc > 0.5 && ttc < 2000)) ttc = 0;
     if (ht < 0) { ht = r2(ttc / 1.1); tva = r2(ttc - ht); taux = '10 % (estimé)'; estime = true; coherent = false; }
@@ -207,7 +245,7 @@
     let tickets = [];
     if (lines.length) {
       colonnes(lines, 0).forEach(col => blocs(col).forEach(b => {
-        const t = ticketParse(b.map(l => l.text).join('\n'));
+        const t = ticketParse(b.map(l => l.text).join('\n'), b);
         if (t.ttc > 0) tickets.push(t);
       }));
     }
@@ -216,7 +254,7 @@
     if (tickets.length > 1 && !tickets.every(t => t.date || t.coherent)) tickets = [];
     if (tickets.length <= 1) {
       // Un seul ticket (ou découpage inutile) : lecture du texte complet, plus fiable
-      const t = ticketParse(texteSecours || lines.map(l => l.text).join('\n'));
+      const t = ticketParse(texteSecours || lines.map(l => l.text).join('\n'), lines);
       tickets = [t];
     }
     return tickets;
@@ -288,7 +326,7 @@
       (t.some(x => x.date) ? 50 : 0) + (Number(confiance) || 0);
   }
   /* Lecture jugée sûre : total trouvé et confirmé par le détail de TVA (inutile d'essayer un autre réglage) */
-  const sure = tickets => tickets.length > 0 && tickets.every(x => x.ttc > 0 && x.coherent);
+  const sure = tickets => tickets.length > 0 && tickets.every(x => x.ttc > 0 && x.coherent && x.date);
 
   /* Meilleure lecture d'une image : réglage adaptatif puis contrasté, et pour une photo en largeur les deux sens.
      S'arrête dès qu'une lecture est sûre. reconnaitre(canvas, essai) -> résultat Tesseract { data: { text, tsv, confidence } }. */
@@ -316,6 +354,66 @@
       .sort((a, b) => cle(b).length - cle(a).length)[0] || '';
   }
 
-  global.Lecture = { tsvToLines, ticketParse, lirePage, colonnes, blocs, redimensionner, pourLecture, tourner, sensAEssayer, note, sure, meilleureLecture, restaurantConnu };
+  /* ---------- Apprentissage : les noms corrigés à la main servent aux lectures suivantes ----------
+     alias = [{ lu: 'Rare Ue', nom: 'SuandShi' }] (onglet « Apprentissage » du classeur). */
+  function ecart(a, b) {   // distance d'édition (Levenshtein)
+    const m = a.length, n = b.length; if (!m || !n) return Math.max(m, n);
+    let prec = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++) cur[j] = Math.min(prec[j] + 1, cur[j - 1] + 1, prec[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prec = cur;
+    }
+    return prec[n];
+  }
+  function corrigerNom(nomLu, texte, connus, alias) {
+    connus = connus || []; alias = (alias || []).filter(a => a && a.lu && a.nom);
+    const k = cle(nomLu), t = ' ' + cle(texte) + ' ';
+    // 1. ce nom a déjà été corrigé
+    const exact = alias.find(a => cle(a.lu) === k && k);
+    if (exact) return exact.nom;
+    // 2. un nom déjà corrigé, ou un restaurant connu, apparaît dans le texte du ticket (le plus long gagne)
+    const dansTexte = alias.map(a => ({ k: cle(a.lu), nom: a.nom })).concat(connus.map(n => ({ k: cle(n), nom: n })))
+      .filter(c => c.k.length >= 4 && t.indexOf(' ' + c.k + ' ') >= 0).sort((a, b) => b.k.length - a.k.length)[0];
+    if (dansTexte) return dansTexte.nom;
+    // 3. lecture proche d'un nom connu ou déjà corrigé (une ou deux lettres mal lues)
+    let best = null;
+    if (k.length >= 4) alias.map(a => ({ k: cle(a.lu), nom: a.nom })).concat(connus.map(n => ({ k: cle(n), nom: n }))).forEach(c => {
+      if (c.k.length < 4) return;
+      let s = 1 - ecart(k, c.k) / Math.max(k.length, c.k.length);
+      // « Suandshl Bordeaux » pour « SuandShi » : le début de la lecture ressemble au nom connu, suivi d'un mot entier
+      if (c.k.length >= 5 && k.length > c.k.length && k[c.k.length] === ' ') s = Math.max(s, 1 - ecart(k.slice(0, c.k.length), c.k) / c.k.length);
+      if (s >= 0.75 && (!best || s > best.s)) best = { s, nom: c.nom };
+    });
+    return best ? best.nom : nomLu;
+  }
+
+  /* ---------- Réponse de Gemini (scan sûr) -> même forme qu'une lecture locale ---------- */
+  function depuisGemini(g) {
+    const r2 = x => Math.round(x * 100) / 100, n = v => (v == null || isNaN(Number(v)) ? 0 : r2(Number(v)));
+    let ttc = n(g.total_ttc), ht = n(g.total_ht), tva = n(g.total_tva), estime = false;
+    const det = (g.tva_par_taux || []).filter(d => d && d.taux != null).map(d => ({ taux: Number(d.taux), ht: n(d.ht), tva: n(d.tva) }));
+    const tauxLus = [...new Set(det.map(d => d.taux).filter(x => [0, 2.1, 5.5, 10, 20].indexOf(x) >= 0))].sort((a, b) => a - b);
+    if (!ttc && ht) ttc = r2(ht + tva);
+    if (ttc && !ht && !tva && det.length) { ht = r2(det.reduce((s, d) => s + d.ht, 0)); tva = r2(det.reduce((s, d) => s + d.tva, 0)); }
+    if (ttc && ht && !tva && ttc >= ht) tva = r2(ttc - ht);
+    if (ttc && tva && !ht) ht = r2(ttc - tva);
+    if (ttc && !ht) {
+      const k = tauxLus.length === 1 ? tauxLus[0] / 100 : 0.1; estime = tauxLus.length !== 1;
+      ht = r2(ttc / (1 + k)); tva = r2(ttc - ht);
+    }
+    if (ttc && Math.abs(ht + tva - ttc) > 0.02) ht = r2(ttc - tva);   // le total TTC fait foi
+    const eff = ht ? tva / ht : 0, proche = [5.5, 10, 20].find(x => Math.abs(eff * 100 - x) < 0.5);
+    const taux = tauxLus.length ? tauxLus.map(x => String(x).replace('.', ',') + ' %').join(' / ') :
+      estime ? '10 % (estimé)' : !tva ? '0 %' : proche ? String(proche).replace('.', ',') + ' %' : eff < 0.1 ? '5,5 % / 10 %' : '10 % / 20 %';
+    let date = String(g.date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || +date.slice(0, 4) < 2015 || +date.slice(0, 4) > 2035) date = '';
+    if (!(ttc > 0 && ttc < 100000)) { ttc = ht = tva = 0; }
+    return { date, fournisseur: String(g.etablissement || '').trim(), ht, tva, ttc, taux, estime, coherent: ttc > 0 && !estime,
+      partiel: false, type: g.type || 'repas', page: Number(g.page) || 1 };
+  }
+
+  global.Lecture = { tsvToLines, ticketParse, lirePage, colonnes, blocs, redimensionner, pourLecture, tourner, sensAEssayer, note, sure,
+    meilleureLecture, restaurantConnu, corrigerNom, depuisGemini, nomEtablissement };
   if (typeof module !== 'undefined') module.exports = global.Lecture;
 })(typeof window !== 'undefined' ? window : globalThis);

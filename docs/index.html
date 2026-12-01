@@ -34,20 +34,26 @@
   <!-- ACCUEIL -->
   <section id="accueil" class="cache">
     <div id="msgOk" class="info ok cache"></div>
-    <label class="gros prim">📷 Photographier un ticket
-      <input type="file" id="inPhoto" accept="image/*" capture="environment" hidden>
-    </label>
+    <div class="scans">
+      <label class="gros prim scan">🎯 Scan sûr<small>lecture par Gemini</small>
+        <input type="file" id="inSur" accept="image/*" capture="environment" hidden>
+      </label>
+      <label class="gros sec scan">⚡ Scan rapide<small>sur le téléphone, fiabilité moyenne</small>
+        <input type="file" id="inPhoto" accept="image/*" capture="environment" hidden>
+      </label>
+    </div>
     <div class="tuiles">
       <label class="tuile"><span>🗂️</span>Plusieurs photos ou un PDF
         <input type="file" id="inFichiers" accept="image/*,application/pdf" multiple hidden>
       </label>
       <button class="tuile" id="manuel"><span>✍️</span>Ticket sans justificatif</button>
-      <button class="tuile" data-aller="ik"><span>🚗</span>Indemnités kilométriques</button>
+      <button class="tuile" data-aller="ik"><span>🚗</span>Déplacements<small>km, péage, hôtel, avion</small></button>
       <button class="tuile" data-aller="manq"><span>📅</span>Jours manquants</button>
       <button class="tuile" data-aller="synth"><span>📊</span>Synthèse</button>
       <a class="tuile" id="lienClasseur" target="_blank" rel="noopener"><span>📗</span>Ouvrir le Google Sheet</a>
     </div>
-    <div class="info">La lecture des tickets se fait sur l’appareil, sans envoi à un service extérieur. Un PDF peut contenir un ou plusieurs tickets par page.</div>
+    <div class="info" id="infoScan">Scan sûr : la photo est lue par Gemini, l’IA de Google, via ton script Google. Scan rapide : lecture sur l’appareil, sans envoi.
+      Un PDF peut contenir un ou plusieurs tickets par page. Les noms que tu corriges sont retenus pour les scans suivants.</div>
   </section>
 
   <!-- VALIDATION DES TICKETS -->
@@ -62,9 +68,35 @@
     </div>
   </section>
 
-  <!-- INDEMNITÉS KILOMÉTRIQUES -->
+  <!-- DÉPLACEMENTS : indemnités km, péage, hôtel, avion -->
   <section id="ik" class="cache">
-    <div class="bascule" role="tablist">
+    <div class="bascule quatre" id="typeDep" role="tablist">
+      <button data-type="km" class="on">🚗 Km</button>
+      <button data-type="peage">🛣️ Péage</button>
+      <button data-type="hotel">🏨 Hôtel</button>
+      <button data-type="avion">✈️ Avion</button>
+    </div>
+    <div class="carte cache" id="blocFrais">
+      <div class="ligne2">
+        <div><label class="champ" for="frDate">Date</label><input type="date" id="frDate"></div>
+        <div><label class="champ" for="frTtc">Montant TTC</label><input id="frTtc" inputmode="decimal" placeholder="0,00"></div>
+      </div>
+      <label class="champ" for="frLibelle" id="frLibelleTitre">Libellé</label>
+      <input id="frLibelle" list="dlFrais" autocomplete="off">
+      <div class="ligne2">
+        <div><label class="champ" for="frTaux">Taux de TVA</label>
+          <select id="frTaux"><option value="20">20 %</option><option value="10">10 %</option><option value="5.5">5,5 %</option><option value="0">0 % (pas de TVA)</option></select></div>
+        <div><label class="champ">Justificatif</label>
+          <label class="gros sec mini-photo" id="frPhotoBtn">📷 Photo<input type="file" id="frPhoto" accept="image/*,application/pdf" capture="environment" hidden></label></div>
+      </div>
+      <label class="champ" for="frCom">Commentaire</label>
+      <input id="frCom" placeholder="Objet du déplacement, client…">
+      <div class="montant"><span id="frCalcul">HT 0,00 € · TVA 0,00 € · compte</span><b id="frMontant">0,00 €</b></div>
+      <div id="frErr" class="alerte cache"></div>
+      <button class="gros prim" id="frSave">Enregistrer</button>
+    </div>
+    <div id="blocKm">
+    <div class="bascule" id="basculeKm" role="tablist">
       <button data-mode="trajet" class="on">Un trajet</button>
       <button data-mode="mois">Global du mois</button>
     </div>
@@ -89,6 +121,7 @@
       <div class="montant"><span id="ikCalcul">0 km × 0,000 €</span><b id="ikMontant">0,00 €</b></div>
       <div id="ikErr" class="alerte cache"></div>
       <button class="gros prim" id="ikSave">Enregistrer</button>
+    </div>
     </div>
     <div class="carte">
       <b id="ikListeTitre">Saisies du mois</b>
@@ -115,7 +148,7 @@
       <b id="sGraphTitre">Dépenses par mois</b>
       <div id="sGraph" class="graph"></div>
     </div>
-    <div class="carte"><b>Par restaurant</b><div id="sResto"></div></div>
+    <div class="carte"><b>Par restaurant</b><div class="petit">Touche ✏️ dans la liste des tickets pour corriger un nom.</div><div id="sResto"></div></div>
     <div class="carte"><b id="sEcrTitre">Écriture</b><table id="sEcr"></table></div>
     <div class="carte cache" id="sExport">
       <b>Export JePilote</b>
@@ -126,12 +159,17 @@
     </div>
     <div class="carte"><b>Tickets</b><table id="sTk"></table></div>
     <div class="carte"><b>Indemnités kilométriques</b><table id="sIk"></table></div>
+    <div class="carte"><b>Saisie directe dans le Google Sheet</b>
+      <p class="petit">Pour rattraper des tickets en série, tape dans l’onglet Tickets la date, le nom et le TTC (colonnes A, B et F) :
+      le script complète la catégorie, le taux, le HT, la TVA et les comptes, et l’appli en tient compte dans la synthèse.
+      Pour un péage, un hôtel ou un billet, mets la catégorie en colonne C.</p></div>
     <a class="gros sec lien" id="sClasseur" target="_blank" rel="noopener">📗 Ouvrir le Google Sheet</a>
   </section>
 </main>
 
 <datalist id="dlResto"></datalist>
 <datalist id="dlTrajets"></datalist>
+<datalist id="dlFrais"></datalist>
 
 <div class="attente" id="attente">
   <div class="spin"></div>

@@ -104,3 +104,12 @@ a.lien { text-decoration:none; }
 .exporte { font-size:12px; color:var(--vert); }
 .gros:disabled { opacity:.45; cursor:default; }
 table.apercu { font-size:13px; }
+
+/* v1.3.0 : deux scans, déplacements, correction des noms */
+.scans { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.scan { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:84px; margin:0 0 10px; }
+.scan small, .tuile small { display:block; font-size:12px; font-weight:400; opacity:.85; line-height:1.25; }
+.bascule.quatre button { padding:10px 4px; font-size:14px; }
+.mini-photo { padding:10px; font-size:15px; margin:0; }
+.crayon { border:0; background:none; padding:0 2px; font-size:14px; cursor:pointer; vertical-align:baseline; }
+.etiquette { font-size:11px; background:#fdeee6; color:#9a3d14; padding:1px 7px; border-radius:10px; white-space:nowrap; }
