@@ -3,7 +3,7 @@
    puis envoi au script Google qui écrit dans le classeur. */
 (function () {
   'use strict';
-  const VERSION = '1.3.1';
+  const VERSION = '1.3.2';
   const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
   const PDFJS_URL = window.NDF_TEST_PDFJS || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.min.mjs';
   const PDFJS_WORKER = window.NDF_TEST_PDFJS_WORKER || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.worker.min.mjs';

@@ -1,6 +1,6 @@
 /* Notes de frais : service worker. Réseau d'abord (toujours la dernière version publiée),
    copie locale seulement si le téléphone est hors ligne. Changer VERSION à chaque publication. */
-const VERSION = "1.3.1";
+const VERSION = "1.3.2";
 const CACHE = "ndf-" + VERSION;
 const SHELL = ["./", "index.html", "app.css", "app.js", "lecture.js", "xlsx.js", "config.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/logo-96.png"];
