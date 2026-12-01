@@ -93,17 +93,23 @@
     base64Decode: s => s, newBlob: (b, t, n) => ({ n })
   };
   window.Session = { getScriptTimeZone: () => 'Europe/Paris' };
-  window.PropertiesService = { getScriptProperties: () => ({ getProperty: () => 'banc-essai', setProperty: () => {} }) };
+  window.PropertiesService = { getScriptProperties: () => ({ getProperty: k => (window.BANC.props && k in window.BANC.props ? window.BANC.props[k] : (k === 'GEMINI_MODELE_OK' ? null : 'banc-essai')), setProperty: (k, v) => { (window.BANC.props = window.BANC.props || {})[k] = v; }, deleteProperty: k => { if (window.BANC.props) delete window.BANC.props[k]; } }) };
   window.LockService = { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) };
   const dossier = { getName: () => 'dossier', getFoldersByName: () => ({ hasNext: () => false }), createFolder: () => dossier,
     createFile: b => ({ getUrl: () => 'https://drive.google.com/fictif/' + b.n }) };
   window.DriveApp = { getFoldersByName: () => ({ hasNext: () => false }), createFolder: () => dossier };
   // Gemini imité : le modèle « gemini » de Paramètres n'existe pas (404) -> repli sur le suivant, qui lit un ticket
   window.BANC.appelsGemini = [];
+  // Comme chez Yann le 02/12/2026 : tous les noms connus répondent 404, seul un modèle de la liste de Google marche
   window.UrlFetchApp = { fetch: (url, opt) => {
-    const corps = JSON.parse(opt.payload); window.BANC.appelsGemini.push({ url, corps });
     const rep = (code, o) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(o) });
-    if (/models\/gemini:/.test(url)) return rep(404, { error: { message: 'models/gemini is not found' } });
+    if (/\/models\?/.test(url)) {
+      window.BANC.appelsGemini.push({ url, corps: { generationConfig: {} } });
+      return rep(200, { models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash-image', 'text-embedding-004', 'gemini-3.6-flash']
+        .map(n => ({ name: 'models/' + n, supportedGenerationMethods: /embed/.test(n) ? ['embedContent'] : ['generateContent'] })) });
+    }
+    const corps = JSON.parse(opt.payload); window.BANC.appelsGemini.push({ url, corps });
+    if (!/models\/gemini-3\.8-flash:/.test(url)) return rep(404, { error: { message: 'models/x is not found for API version v1beta' } });
     const lu = corps.contents[0].parts.length > 1
       ? { tickets: [{ etablissement: 'Rare Ue', date: '2026-11-26', type: 'repas', total_ttc: 14.9, total_ht: 13.55, total_tva: 1.35, tva_par_taux: [{ taux: 10, ht: 13.55, tva: 1.35 }] }] }
       : null;

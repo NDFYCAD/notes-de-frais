@@ -6,7 +6,7 @@
  *
  * Installation (une seule fois) : voir README.md, partie « Script Google ».
  */
-var VERSION_SERVEUR = '2.3.0';
+var VERSION_SERVEUR = '2.3.1';
 var SHEET_TICKETS = 'Tickets';
 var SHEET_PARAMS = 'Paramètres';
 var SHEET_IK = 'Indemnités km';
@@ -690,12 +690,16 @@ function lireGemini_(fichier) {
 function gemini_(parts, schema) {
   var cle = PropertiesService.getScriptProperties().getProperty('GEMINI_CLE');
   if (!cle) throw new Error('clé Gemini non définie : dans le classeur, menu Notes de frais > Définir la clé Gemini');
-  var p = getParams_(), modeles = [], debut = Date.now(), dernier = '';
-  [p.modeleGemini].concat(GEMINI_SECOURS).forEach(function (m) {
+  var p = getParams_(), modeles = [], debut = Date.now(), dernier = '', props = PropertiesService.getScriptProperties(), liste = false;
+  var ajouter = function (m) {
     m = String(m || '').trim().replace(/^models\//, '');
     if (/^gemini/i.test(m) && modeles.indexOf(m) < 0) modeles.push(m);
-  });
+  };
+  // D'abord le dernier modèle qui a marché, puis celui de Paramètres B8, puis les modèles de secours
+  [props.getProperty('GEMINI_MODELE_OK'), p.modeleGemini].concat(GEMINI_SECOURS).forEach(ajouter);
   for (var i = 0; i < modeles.length; i++) {
+    // Tous les noms connus refusés : on demande à Google la liste des modèles ouverts à cette clé
+    if (i === modeles.length - 1 && !liste) { liste = true; modelesDisponibles_(cle).forEach(ajouter); }
     var m = modeles[i], gen = { temperature: 0 };
     if (schema) { gen.responseMimeType = 'application/json'; gen.responseSchema = schema; }
     // Réflexion réduite au minimum : réponse plus rapide (réglage ignoré si le modèle ne le connaît pas)
@@ -707,16 +711,44 @@ function gemini_(parts, schema) {
       if (!cand) throw new Error('Gemini n’a rien renvoyé' + (j.promptFeedback && j.promptFeedback.blockReason ? ' (' + j.promptFeedback.blockReason + ')' : ''));
       var texte = ((cand.content && cand.content.parts) || []).filter(function (x) { return x.text && !x.thought; })
         .map(function (x) { return x.text; }).join('');
+      if (props.getProperty('GEMINI_MODELE_OK') !== m) props.setProperty('GEMINI_MODELE_OK', m);
       return { texte: texte, modele: m, ms: Date.now() - debut };
     }
     var msg = '';
     try { msg = JSON.parse(rep.texte).error.message || ''; } catch (e) { msg = rep.texte.slice(0, 200); }
-    if (rep.code === 404 || rep.code === 500 || rep.code === 503) { dernier = m + ' : ' + (rep.code === 404 ? 'modèle introuvable' : 'surchargé'); continue; }
+    if (rep.code === 404 || rep.code === 500 || rep.code === 503) {
+      if (props.getProperty('GEMINI_MODELE_OK') === m) props.deleteProperty('GEMINI_MODELE_OK');
+      dernier = m + ' : ' + rep.code + ' ' + String(msg).slice(0, 120);
+      continue;
+    }
     if (rep.code === 429) throw new Error('quota Gemini atteint : réessaie dans une minute, ou utilise le scan rapide');
     if (/API key|API_KEY/i.test(msg)) throw new Error('clé Gemini refusée : vérifie-la (menu Notes de frais > Définir la clé Gemini)');
     throw new Error('Gemini a répondu ' + rep.code + ' : ' + msg);
   }
-  throw new Error('Gemini indisponible (' + dernier + ')');
+  throw new Error('Gemini indisponible (' + modeles.length + ' modèles essayés ; dernier : ' + dernier + ')');
+}
+
+/* Modèles « flash » ouverts à cette clé (liste demandée à Google), du plus récent au plus ancien, les « lite » en dernier. */
+function modelesDisponibles_(cle) {
+  var tous = [], jeton = '';
+  for (var page = 0; page < 5; page++) {
+    var rep = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200' + (jeton ? '&pageToken=' + encodeURIComponent(jeton) : ''),
+      { headers: { 'x-goog-api-key': cle }, muteHttpExceptions: true });
+    if (rep.getResponseCode() !== 200) break;
+    var j = JSON.parse(rep.getContentText());
+    tous = tous.concat(j.models || []);
+    jeton = j.nextPageToken || '';
+    if (!jeton) break;
+  }
+  var version = function (n) { var m = n.match(/gemini-(\d+(?:\.\d+)?)/); return m ? Number(m[1]) : 0; };
+  return tous
+    .filter(function (m) { return (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0; })
+    .map(function (m) { return String(m.name || '').replace(/^models\//, ''); })
+    .filter(function (n) { return /^gemini-.*flash/.test(n) && !/image|tts|audio|live|embed|thinking|exp|computer|robotics/.test(n); })
+    .sort(function (a, b) {
+      var la = /lite/.test(a) ? 1 : 0, lb = /lite/.test(b) ? 1 : 0;
+      return la - lb || version(b) - version(a) || (/preview/.test(a) ? 1 : 0) - (/preview/.test(b) ? 1 : 0) || a.length - b.length;
+    });
 }
 function appelGemini_(cle, modele, parts, gen, reflexion) {
   var g = JSON.parse(JSON.stringify(gen));
@@ -738,6 +770,10 @@ function testerGemini() {
       '\nLe scan sûr est prêt dans l’appli (recharge-la).';
   } catch (e) {
     msg = 'Gemini ne répond pas : ' + e.message;
+    try {
+      var dispo = modelesDisponibles_(PropertiesService.getScriptProperties().getProperty('GEMINI_CLE') || '');
+      msg += '\n\nModèles « flash » ouverts à ta clé : ' + (dispo.length ? dispo.slice(0, 8).join(', ') : 'aucun (clé refusée ou API non activée ?)');
+    } catch (e2) { /* liste indisponible */ }
   }
   console.log(msg);
   try { SpreadsheetApp.getUi().alert(msg); } catch (e) { /* lancé depuis l'éditeur */ }
