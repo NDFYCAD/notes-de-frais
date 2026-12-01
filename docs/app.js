@@ -3,7 +3,7 @@
    puis envoi au script Google qui écrit dans le classeur. */
 (function () {
   'use strict';
-  const VERSION = '1.0.1';
+  const VERSION = '1.2.0';
   const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
   const PDFJS_URL = window.NDF_TEST_PDFJS || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.min.mjs';
   const PDFJS_WORKER = window.NDF_TEST_PDFJS_WORKER || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.worker.min.mjs';
@@ -50,9 +50,9 @@
   /* ---------- Démarrage ---------- */
   $('version').textContent = 'v' + VERSION;
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-  document.querySelectorAll('nav button').forEach(b => b.onclick = () => onglet(b.dataset.onglet));
 
-  function afficherAcces() { ['ajout', 'manq', 'synth'].forEach(s => montrer(s, false)); montrer('acces', true); }
+  const ECRANS = { accueil: 'Notes de frais', lot: 'Tickets à valider', ik: 'Indemnités km', manq: 'Jours manquants', synth: 'Synthèse' };
+  function afficherAcces() { Object.keys(ECRANS).forEach(s => montrer(s, false)); montrer('retour', false); montrer('acces', true); }
   $('codeOk').onclick = async () => {
     CODE = $('code').value.trim();
     if (!CODE) return;
@@ -64,8 +64,13 @@
       const r = await api('ping');
       CONF = r.config;
       if (nouveauCode) localStorage.setItem('ndf_code', CODE);
-      $('mMois').value = $('sMois').value = CONF.moisCourant;
-      montrer('acces', false); montrer('bandeau', false); onglet('ajout');
+      $('mMois').value = $('sMois').value = $('ikMois').value = CONF.moisCourant;
+      $('ikDate').value = auj();
+      const an = Number(CONF.moisCourant.slice(0, 4));
+      $('sAnnee').innerHTML = [an, an - 1, an - 2, an - 3].map(a => '<option>' + a + '</option>').join('');
+      $('dlResto').innerHTML = (CONF.restaurants || []).map(n => '<option value="' + esc(n) + '">').join('');
+      ['lienClasseur', 'sClasseur'].forEach(id => { if (CONF.urlClasseur) $(id).href = CONF.urlClasseur; else montrer(id, false); });
+      montrer('acces', false); montrer('bandeau', false); aller('accueil', true);
     } catch (e) {
       erreur('Connexion impossible : ' + e.message);
       if (!CODE) afficherAcces(); else if (!CONF) afficherAcces();
@@ -73,13 +78,33 @@
   }
   if (CODE) demarrer(false); else afficherAcces();
 
-  function onglet(nom) {
+  /* ---------- Navigation : accueil et écrans (le bouton retour du téléphone ramène à l'accueil) ---------- */
+  let ECRAN = '';
+  function aller(nom, sansHistorique) {
     if (!CONF) return;
-    ['ajout', 'manq', 'synth'].forEach(n => montrer(n, n === nom));
-    document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.onglet === nom));
+    Object.keys(ECRANS).forEach(n => montrer(n, n === nom));
+    montrer('retour', nom !== 'accueil');
+    $('titre').textContent = ECRANS[nom];
+    if (nom !== 'accueil') montrer('msgOk', false);
+    if (!sansHistorique && nom !== 'accueil' && ECRAN === 'accueil') history.pushState({ ecran: nom }, '');
+    ECRAN = nom;
+    window.scrollTo(0, 0);
     if (nom === 'manq') chargerManquants();
     if (nom === 'synth') chargerSynthese();
+    if (nom === 'ik') { modeIk(MODE_IK); chargerIk(); }
   }
+  function versAccueil() {
+    if (ECRAN === 'lot' && LOT.some(t => t.inclus) && !confirm('Abandonner les tickets lus sans les enregistrer ?')) return false;
+    if (ECRAN === 'lot') { LOT = []; SOURCES = []; }
+    aller('accueil', true);
+    return true;
+  }
+  function retourAccueil() { if (history.state && history.state.ecran) history.back(); else versAccueil(); }
+  $('retour').onclick = retourAccueil;
+  window.addEventListener('popstate', () => {
+    if (ECRAN && ECRAN !== 'accueil' && !versAccueil()) history.pushState({ ecran: ECRAN }, '');
+  });
+  document.querySelectorAll('[data-aller]').forEach(b => b.onclick = () => aller(b.dataset.aller));
 
   /* ---------- Chargement des bibliothèques ---------- */
   function chargerScript(src) {
@@ -249,7 +274,8 @@
   /* ---------- Écran de validation ---------- */
   function afficherLot(tickets) {
     LOT = tickets.map(t => Object.assign(t, { inclus: !t.doublon }));
-    montrer('choix', false); montrer('lot', true); montrer('lotErr', false);
+    if (ECRAN !== 'lot') aller('lot');
+    montrer('lotErr', false);
     const cats = CONF.categories.map(c => '<option>' + esc(c.nom) + '</option>').join('');
     $('lotTitre').textContent = LOT.length === 1 ? '1 ticket' : LOT.length + ' tickets';
     $('lotListe').innerHTML = LOT.map((t, i) => {
@@ -262,7 +288,7 @@
         (t.alerte ? '<div class="alerte">' + esc(t.alerte) + '</div>' : '') +
         '<div class="ligne2"><div><label class="champ">Date</label><input type="date" data-k="date" value="' + esc(t.date) + '"></div>' +
         '<div><label class="champ">Catégorie</label><select data-k="categorie">' + cats + '</select></div></div>' +
-        '<label class="champ">Nom du restaurant</label><input data-k="fournisseur" placeholder="À compléter si non lu" value="' + esc(t.fournisseur) + '">' +
+        '<label class="champ">Nom du restaurant</label><input data-k="fournisseur" list="dlResto" autocomplete="off" placeholder="À compléter si non lu" value="' + esc(t.fournisseur) + '">' +
         '<div class="ligne3">' +
         '<div><label class="champ">HT <span class="compte">' + esc(CONF.compteCharge) + '</span></label><input inputmode="decimal" data-k="ht" value="' + fx(t.ht) + '"></div>' +
         '<div><label class="champ">TVA <span class="compte">' + esc(CONF.compteTva) + '</span></label><input inputmode="decimal" data-k="tva" value="' + fx(t.tva) + '"></div>' +
@@ -295,7 +321,7 @@
       ' · TVA ' + eur(sel.reduce((s, t) => s + t.tva, 0)) + ' · TTC ' + eur(sel.reduce((s, t) => s + t.ttc, 0));
     $('lotSave').textContent = sel.length > 1 ? 'Enregistrer les ' + sel.length + ' tickets' : 'Enregistrer';
   }
-  $('lotAnnuler').onclick = () => { LOT = []; SOURCES = []; montrer('lot', false); montrer('choix', true); };
+  $('lotAnnuler').onclick = retourAccueil;
 
   $('lotSave').onclick = async () => {
     const sel = LOT.filter(t => t.inclus);
@@ -324,8 +350,12 @@
         envoyes += r.nb; ttc += liste.reduce((a, t) => a + t.ttc, 0);
         liste.forEach(t => t.inclus = false);   // déjà envoyés : pas de double envoi si un envoi suivant échoue
       }
-      LOT = []; SOURCES = []; montrer('lot', false); montrer('choix', true);
+      // Nouveaux noms de restaurants : proposés dès la prochaine saisie
+      sel.forEach(t => { const n = (t.fournisseur || '').trim(); if (n && CONF.restaurants && CONF.restaurants.indexOf(n) < 0) CONF.restaurants.push(n); });
+      $('dlResto').innerHTML = (CONF.restaurants || []).map(n => '<option value="' + esc(n) + '">').join('');
+      LOT = []; SOURCES = [];
       $('msgOk').textContent = envoyes + ' ticket(s) enregistré(s) dans le classeur, ' + eur(ttc) + ' TTC.'; montrer('msgOk', true);
+      retourAccueil();
     } catch (e) {
       erreur('Enregistrement interrompu : ' + e.message + (envoyes ? ' (' + envoyes + ' ticket(s) déjà enregistré(s), décochés)' : ''));
       afficherLot(LOT);
@@ -352,32 +382,227 @@
   $('mListe').addEventListener('change', e => {
     const jour = e.target.dataset.jour; if (!jour) return;
     const f = [...e.target.files]; if (!f.length) return;
-    JOUR_CIBLE = jour; onglet('ajout'); traiter(f);
+    JOUR_CIBLE = jour; traiter(f);
   });
   $('mListe').addEventListener('click', e => {
     const jour = e.target.dataset.manuel; if (!jour) return;
-    onglet('ajout'); saisieManuelle(jour);
+    saisieManuelle(jour);
   });
 
-  /* ---------- Synthèse ---------- */
-  $('sMois').onchange = () => chargerSynthese();
+  /* ---------- Synthèse : un mois ou une année ---------- */
+  const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+  const nomPeriode = p => p.length === 7 ? MOIS[+p.slice(5, 7) - 1] + ' ' + p.slice(0, 4) : 'l’année ' + p;
+  const jjmm = d => d.slice(8) + '/' + d.slice(5, 7);
+  const eur0 = n => Math.round(n).toLocaleString('fr-FR') + ' €';
+  $('sType').onchange = () => {
+    const annee = $('sType').value === 'annee';
+    if (annee) $('sAnnee').value = ($('sMois').value || CONF.moisCourant).slice(0, 4);
+    montrer('sMois', !annee); montrer('sAnnee', annee); chargerSynthese();
+  };
+  $('sMois').onchange = $('sAnnee').onchange = () => chargerSynthese();
+
   async function chargerSynthese() {
-    const ym = $('sMois').value; if (!ym) return;
+    const periode = $('sType').value === 'annee' ? $('sAnnee').value : $('sMois').value;
+    if (!periode) return;
     attente(true, 'Chargement…', 50);
     try {
-      const r = await api('synthese', { mois: ym });
+      const r = await api('synthese', { periode, mois: periode });
+      const ik = r.ik || { nb: 0, km: 0, montant: 0 };
+      const total = r.total != null ? r.total : r.ttc;
       $('sChiffres').innerHTML = '<div>Tickets<b>' + r.nb + '</b></div><div>Sans justificatif<b>' + r.sansJustif + '</b></div>' +
         '<div>HT<b>' + eur(r.ht) + '</b></div><div>TVA<b>' + eur(r.tva) + '</b></div>' +
-        '<div style="grid-column:1/3">TTC à rembourser<b>' + eur(r.ttc) + '</b></div>';
+        '<div>Tickets TTC<b>' + eur(r.ttc) + '</b></div>' +
+        '<div>Indemnités km<b>' + eur(ik.montant) + '</b><span>' + ik.km.toLocaleString('fr-FR') + ' km</span></div>' +
+        '<div class="total">Total à rembourser<b>' + eur(total) + '</b></div>';
+
+      // Graphique des 12 mois de l'année
+      $('sGraphTitre').textContent = 'Dépenses par mois – ' + periode.slice(0, 4);
+      $('sGraph').innerHTML = r.parMois ? graphique(r.parMois, periode) : '<p class="petit">Disponible après la mise à jour du script Google.</p>';
+
+      // Total par restaurant
+      const restos = r.parRestaurant || [];
+      const maxR = Math.max(1, ...restos.map(x => x.ttc));
+      $('sResto').innerHTML = restos.length ? restos.slice(0, 15).map(x =>
+        '<div class="resto"><div class="resto-tete"><span>' + esc(x.nom) + ' <i>' + x.nb + ' fois</i></span><b>' + eur(x.ttc) + '</b></div>' +
+        '<div class="jauge"><div style="width:' + Math.max(2, x.ttc / maxR * 100).toFixed(1) + '%"></div></div></div>').join('') +
+        (restos.length > 15 ? '<p class="petit">Et ' + (restos.length - 15) + ' autres restaurants (' + eur(restos.slice(15).reduce((s, x) => s + x.ttc, 0)) + ').</p>' : '')
+        : '<p class="petit">Aucun ticket sur ' + esc(nomPeriode(periode)) + '.</p>';
+
+      $('sEcrTitre').textContent = 'Écriture de ' + nomPeriode(periode);
       $('sEcr').innerHTML = r.ecriture.length
         ? '<tr><th>Compte</th><th class="n">Débit</th><th class="n">Crédit</th></tr>' +
           r.ecriture.map(e => '<tr><td>' + esc(e.compte) + '</td><td class="n">' + (e.debit ? eur(e.debit) : '') + '</td><td class="n">' + (e.credit ? eur(e.credit) : '') + '</td></tr>').join('') +
           '<tr><td colspan="3" class="petit">' + esc(r.ecriture[0].libelle) + '</td></tr>'
-        : '<tr><td>Aucun ticket ce mois-ci.</td></tr>';
-      $('sTk').innerHTML = r.tickets.map(t => '<tr><td>' + t.date.slice(8) + '/' + t.date.slice(5, 7) + '</td><td>' + esc(t.fournisseur) +
-        (t.justificatif ? '' : ' <span style="color:#c0392b">(sans justif.)</span>') +
-        (t.photo ? ' · <a href="' + esc(t.photo) + '" target="_blank" rel="noopener">voir</a>' : '') + '</td><td class="n">' + eur(t.ttc) + '</td></tr>').join('');
+        : '<tr><td>Rien sur cette période.</td></tr>';
+      afficherEtatExport(r.exportJp);
+      const marque = x => x.exporte ? '<div class="exporte">✓ ' + esc(x.exporte.split(' ')[0]) + '</div>' : '';
+      $('sTk').innerHTML = r.tickets.length ? r.tickets.map(t => '<tr><td>' + jjmm(t.date) + '</td><td>' + esc(t.fournisseur) +
+        (t.justificatif ? '' : ' <span class="rouge">(sans justif.)</span>') + marque(t) +
+        (t.photo ? ' · <a href="' + esc(t.photo) + '" target="_blank" rel="noopener">voir</a>' : '') + '</td><td class="n">' + eur(t.ttc) + '</td></tr>').join('')
+        : '<tr><td class="petit">Aucun ticket.</td></tr>';
+      $('sIk').innerHTML = (r.listeIk || []).length ? r.listeIk.map(k => '<tr><td>' + jjmm(k.date) + '</td><td>' + esc(k.trajet) +
+        (k.commentaire ? '<div class="petit">' + esc(k.commentaire) + '</div>' : '') + marque(k) + '</td><td class="n">' + k.km.toLocaleString('fr-FR') + ' km<div class="petit">' + eur(k.montant) + '</div></td></tr>').join('')
+        : '<tr><td class="petit">Aucune indemnité kilométrique.</td></tr>';
     } catch (e) { erreur('Chargement impossible : ' + e.message); }
     finally { attente(false); }
   }
+
+  /* ---------- Export JePilote : fichier Excel du mois, à importer dans Export / Import > Import > Documents ---------- */
+  let EXPORT_JP = null;
+  function afficherEtatExport(x) {
+    EXPORT_JP = x; montrer('sExport', !!x); $('sExpRes').innerHTML = '';
+    if (!x) return;
+    const reste = x.tickets + x.ik, deja = x.dejaTickets + x.dejaIk;
+    const pl = (n, s) => n + ' ' + s + (n > 1 ? 's' : '');
+    $('sExpEtat').innerHTML = (reste
+      ? 'À exporter : <b>' + pl(x.tickets, 'ticket') + '</b> et <b>' + pl(x.ik, 'indemnité') + ' km</b>.'
+      : (deja ? 'Tout ce mois a déjà été exporté.' : 'Rien à exporter ce mois-ci.')) +
+      (x.references.length ? ' Déjà exporté : ' + x.references.map(esc).join(', ') + '.' : '') +
+      '<br>Journal <b>' + esc(x.journal) + '</b>, tiers <b>' + esc(x.tiers) + '</b> (réglables dans Paramètres).';
+    montrer('sExpToutBloc', deja > 0); $('sExpTout').checked = false;
+    $('sExpBtn').disabled = !reste && !deja;
+  }
+  $('sExpTout').onchange = () => { $('sExpBtn').disabled = !$('sExpTout').checked && !(EXPORT_JP.tickets + EXPORT_JP.ik); };
+  $('sExpBtn').onclick = async () => {
+    const mois = $('sMois').value, tout = $('sExpTout').checked;
+    const n = tout ? EXPORT_JP.tickets + EXPORT_JP.ik + EXPORT_JP.dejaTickets + EXPORT_JP.dejaIk : EXPORT_JP.tickets + EXPORT_JP.ik;
+    if (!confirm('Préparer le fichier JePilote de ' + nomPeriode(mois) + ' (' + n + ' élément(s)) ?\nIls seront marqués « exportés » dans le classeur.')) return;
+    attente(true, 'Préparation du fichier…', 60);
+    try {
+      const r = await api('exportJePilote', { mois, inclureExportes: tout });
+      const blob = Xlsx.fichier([r.entete].concat(r.lignes), 'Import JePilote');
+      const nom = r.reference + '.xlsx', a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = nom; document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+      await chargerSynthese();
+      $('sExpRes').innerHTML = '<div class="info ok">Fichier <b>' + esc(nom) + '</b> : ' + r.nbTickets + ' ticket(s), ' + r.nbIk + ' indemnité(s) km, ' +
+        eur(r.total) + ' au crédit du ' + esc(r.lignes[r.lignes.length - 1][5]) + '. Copie dans l’onglet « Export JePilote » du classeur.</div>' +
+        '<table class="apercu"><tr><th>Compte</th><th>Libellé</th><th class="n">Débit</th><th class="n">Crédit</th></tr>' +
+        r.lignes.map(l => '<tr><td>' + esc(l[5]) + '</td><td>' + esc(l[4]) + '</td><td class="n">' + (l[8] ? eur(l[8]) : '') + '</td><td class="n">' + (l[9] ? eur(l[9]) : '') + '</td></tr>').join('') + '</table>';
+    } catch (e) { erreur('Export impossible : ' + e.message); }
+    finally { attente(false); }
+  };
+
+  /* Barres empilées par mois : tickets en bas, indemnités km au-dessus. SVG simple, sans bibliothèque. */
+  const COUL = { tickets: '#1aa3a3', ik: '#1f4e79' };
+  function graphique(parMois, periode) {
+    // Dessiné à la largeur réelle de l'écran : les textes gardent leur taille sur téléphone
+    const W = Math.max(280, Math.round($('sGraph').clientWidth || 340)), H = 210, g = 44, d = 4, h = 22, b = 24, pw = W - g - d, ph = H - h - b;
+    const totaux = parMois.map(m => m.tickets + m.ik), max = Math.max(...totaux);
+    const pas = [5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000].find(p => max / p <= 4) || 20000;
+    const haut = Math.max(pas, Math.ceil(max / pas) * pas), y = v => h + ph - v / haut * ph;
+    const bande = pw / 12, lb = Math.min(28, bande * 0.62);
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Dépenses par mois">';
+    for (let v = 0; v <= haut + 0.001; v += pas) {
+      s += '<line x1="' + g + '" x2="' + (W - d) + '" y1="' + y(v) + '" y2="' + y(v) + '" class="grille' + (v ? '' : ' base') + '"/>' +
+        '<text x="' + (g - 6) + '" y="' + (y(v) + 4) + '" class="axe" text-anchor="end">' + eur0(v) + '</text>';
+    }
+    // Barre du haut d'une pile : coins supérieurs arrondis (4 px), base droite
+    const barre = (x, y0, y1, coul, arrondi) => {
+      const hh = y1 - y0; if (hh <= 0.5) return '';
+      const r = arrondi ? Math.min(4, hh, lb / 2) : 0;
+      return '<path fill="' + coul + '" d="M' + x + ' ' + y1 + 'V' + (y0 + r) + (r ? 'Q' + x + ' ' + y0 + ' ' + (x + r) + ' ' + y0 : '') +
+        'H' + (x + lb - r) + (r ? 'Q' + (x + lb) + ' ' + y0 + ' ' + (x + lb) + ' ' + (y0 + r) : '') + 'V' + y1 + 'Z"/>';
+    };
+    parMois.forEach((m, i) => {
+      const x = g + i * bande + (bande - lb) / 2, sel = m.mois === periode;
+      const yT = y(m.tickets), yI = y(m.tickets + m.ik);
+      s += barre(x, yT, y(0), COUL.tickets, !m.ik);
+      if (m.ik) s += barre(x, yI, m.tickets ? yT - 2 : y(0), COUL.ik, true);   // 2 px d'écart entre les deux segments
+      if (sel && totaux[i]) s += '<text x="' + (x + lb / 2) + '" y="' + (yI - 6) + '" class="val" text-anchor="middle">' + eur0(totaux[i]) + '</text>';
+      s += '<text x="' + (g + i * bande + bande / 2) + '" y="' + (H - 7) + '" class="axe' + (sel ? ' sel' : '') + '" text-anchor="middle">' + MOIS[i].charAt(0).toUpperCase() + '</text>' +
+        '<rect x="' + (g + i * bande) + '" y="' + h + '" width="' + bande + '" height="' + (ph + b) + '" class="zone" data-i="' + i + '"/>';
+    });
+    s += '</svg>';
+    const legende = '<div class="legende"><span><i style="background:' + COUL.tickets + '"></i>Tickets (TTC)</span><span><i style="background:' + COUL.ik + '"></i>Indemnités km</span></div>';
+    const tableau = '<details><summary>Voir les chiffres</summary><table><tr><th>Mois</th><th class="n">Tickets</th><th class="n">Ind. km</th><th class="n">Total</th></tr>' +
+      parMois.map((m, i) => '<tr><td>' + MOIS[i] + '</td><td class="n">' + eur(m.tickets) + '</td><td class="n">' + eur(m.ik) + '</td><td class="n">' + eur(totaux[i]) + '</td></tr>').join('') + '</table></details>';
+    GRAPH_DONNEES = parMois;
+    return legende + '<div class="graph-zone">' + s + '<div class="bulle cache" id="bulle"></div></div>' + tableau;
+  }
+  let GRAPH_DONNEES = [];
+  // Bulle d'information au survol (ordinateur) ou au toucher (téléphone)
+  function bulle(e) {
+    const z = e.target.closest && e.target.closest('.zone'); if (!z) return;
+    const m = GRAPH_DONNEES[+z.dataset.i], el = $('bulle'), zone = z.closest('.graph-zone');
+    if (!m || !el) return;
+    zone.querySelectorAll('.zone').forEach(r => r.classList.toggle('on', r === z));
+    el.innerHTML = '<b>' + MOIS[+m.mois.slice(5, 7) - 1] + ' ' + m.mois.slice(0, 4) + '</b>' +
+      '<div><i style="background:' + COUL.tickets + '"></i>Tickets <span>' + eur(m.tickets) + '</span></div>' +
+      '<div><i style="background:' + COUL.ik + '"></i>Indemnités km <span>' + eur(m.ik) + '</span></div>' +
+      '<div class="t">Total <span>' + eur(m.tickets + m.ik) + '</span></div>';
+    montrer('bulle', true);
+    const rz = zone.getBoundingClientRect(), rr = z.getBoundingClientRect();
+    const x = rr.left - rz.left + rr.width / 2, w = el.offsetWidth;
+    el.style.left = Math.max(0, Math.min(rz.width - w, x - w / 2)) + 'px';
+  }
+  $('sGraph').addEventListener('pointerover', bulle);
+  $('sGraph').addEventListener('click', bulle);
+  $('sGraph').addEventListener('pointerleave', () => { montrer('bulle', false); $('sGraph').querySelectorAll('.zone.on').forEach(r => r.classList.remove('on')); });
+
+  /* ---------- Indemnités kilométriques : un trajet ou un global du mois ---------- */
+  let MODE_IK = 'trajet', IK_MOIS = [];
+  document.querySelectorAll('.bascule button').forEach(b => b.onclick = () => { modeIk(b.dataset.mode); chargerIk(); });
+  function modeIk(mode) {
+    MODE_IK = mode;
+    document.querySelectorAll('.bascule button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+    montrer('ikTrajet', mode === 'trajet'); montrer('ikMoisBloc', mode === 'mois'); montrer('ikErr', false);
+    calculIk();
+  }
+  const kmSaisis = () => MODE_IK === 'mois' ? num($('ikKmMois').value) : num($('ikKm').value) * ($('ikAR').checked ? 2 : 1);
+  const moisIk = () => MODE_IK === 'mois' ? $('ikMois').value : ($('ikDate').value || '').slice(0, 7);
+  function calculIk() {
+    const km = kmSaisis(), taux = CONF ? Number(CONF.tauxIk) || 0 : 0;
+    $('ikCalcul').textContent = km.toLocaleString('fr-FR') + ' km × ' + taux.toLocaleString('fr-FR', { minimumFractionDigits: 3 }) + ' €';
+    $('ikMontant').textContent = eur(Math.round(km * taux * 100) / 100);
+  }
+  ['ikKm', 'ikKmMois', 'ikAR'].forEach(id => $(id).addEventListener('input', calculIk));
+  ['ikDate', 'ikMois'].forEach(id => $(id).addEventListener('change', () => chargerIk()));
+
+  async function chargerIk() {
+    const ym = moisIk(); if (!/^\d{4}-\d{2}$/.test(ym)) return;
+    $('ikListeTitre').textContent = 'Saisies de ' + nomPeriode(ym);
+    try {
+      IK_MOIS = (await api('ik', { mois: ym })).liste || [];
+      const tot = IK_MOIS.reduce((a, k) => ({ km: a.km + k.km, m: a.m + k.montant }), { km: 0, m: 0 });
+      $('ikListe').innerHTML = IK_MOIS.length
+        ? IK_MOIS.map(k => '<tr><td>' + jjmm(k.date) + '</td><td>' + esc(k.trajet) + (k.commentaire ? '<div class="petit">' + esc(k.commentaire) + '</div>' : '') +
+            '</td><td class="n">' + k.km.toLocaleString('fr-FR') + ' km<div class="petit">' + eur(k.montant) + '</div></td></tr>').join('') +
+          '<tr class="tot"><td></td><td>Total</td><td class="n">' + tot.km.toLocaleString('fr-FR') + ' km<div>' + eur(tot.m) + '</div></td></tr>'
+        : '<tr><td class="petit">Rien de saisi ce mois-ci.</td></tr>';
+      // Trajets déjà saisis : proposés pour aller plus vite
+      const trajets = [...new Set(IK_MOIS.filter(k => k.type !== 'Global du mois').map(k => k.trajet.replace(/ \(aller-retour\)$/, '')))];
+      $('dlTrajets').innerHTML = trajets.map(t => '<option value="' + esc(t) + '">').join('');
+    } catch (e) { $('ikListe').innerHTML = '<tr><td class="rouge">' + esc(e.message) + '</td></tr>'; }
+  }
+
+  $('ikSave').onclick = async () => {
+    const global = MODE_IK === 'mois', km = kmSaisis();
+    let err = !(km > 0) ? 'Indique le nombre de kilomètres.' :
+      global && !$('ikMois').value ? 'Choisis le mois.' :
+      !global && !$('ikDate').value ? 'Indique la date.' :
+      !global && !$('ikLibelle').value.trim() ? 'Indique le trajet (départ → arrivée, ou objet).' : '';
+    $('ikErr').textContent = err; montrer('ikErr', !!err);
+    if (err) return;
+    // Un global s'ajoute aux trajets déjà saisis : on prévient pour éviter de compter deux fois
+    if (global) {
+      const trajets = IK_MOIS.filter(k => k.type !== 'Global du mois').length, globaux = IK_MOIS.length - trajets;
+      if ((trajets || globaux) && !confirm('Ce mois contient déjà ' + (trajets ? trajets + ' trajet(s)' : '') + (trajets && globaux ? ' et ' : '') +
+        (globaux ? globaux + ' global(aux)' : '') + '. Le global s’ajoutera à ces saisies. Continuer ?')) return;
+    }
+    attente(true, 'Enregistrement…', 60);
+    try {
+      const r = await api('enregistrerIk', { ik: { type: global ? 'mois' : 'trajet', date: $('ikDate').value, mois: $('ikMois').value,
+        trajet: $('ikLibelle').value.trim(), km: global ? num($('ikKmMois').value) : num($('ikKm').value), allerRetour: !global && $('ikAR').checked,
+        commentaire: $('ikCom').value.trim() } });
+      $('ikKm').value = $('ikKmMois').value = $('ikLibelle').value = $('ikCom').value = ''; $('ikAR').checked = false; calculIk();
+      $('msgOk').textContent = 'Indemnité enregistrée : ' + r.km.toLocaleString('fr-FR') + ' km, ' + eur(r.montant) + '.';
+      await chargerIk();
+      attente(false);
+      montrer('ikErr', false);
+      const ok = document.createElement('div'); ok.className = 'info ok'; ok.textContent = $('msgOk').textContent;
+      $('ikSave').after(ok); setTimeout(() => ok.remove(), 4000);
+    } catch (e) { $('ikErr').textContent = 'Enregistrement impossible : ' + e.message; montrer('ikErr', true); }
+    finally { attente(false); }
+  };
 })();

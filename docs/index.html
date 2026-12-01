@@ -12,12 +12,10 @@
 </head>
 <body>
 <header>
-  <h1><img src="icons/logo-96.png" alt="">Notes de frais<small id="version"></small></h1>
-  <nav>
-    <button data-onglet="ajout" class="on">Ajouter</button>
-    <button data-onglet="manq">Manquants</button>
-    <button data-onglet="synth">Synthèse</button>
-  </nav>
+  <h1>
+    <button id="retour" class="retour cache" aria-label="Retour à l’accueil">‹</button>
+    <img src="icons/logo-96.png" alt=""><span id="titre">Notes de frais</span><small id="version"></small>
+  </h1>
 </header>
 
 <main>
@@ -33,27 +31,68 @@
     </div>
   </section>
 
-  <!-- AJOUTER -->
-  <section id="ajout" class="cache">
-    <div id="choix">
-      <label class="gros prim">📷 Photographier un ticket
-        <input type="file" id="inPhoto" accept="image/*" capture="environment" hidden>
-      </label>
-      <label class="gros sec">🗂️ Plusieurs photos ou un PDF
+  <!-- ACCUEIL -->
+  <section id="accueil" class="cache">
+    <div id="msgOk" class="info ok cache"></div>
+    <label class="gros prim">📷 Photographier un ticket
+      <input type="file" id="inPhoto" accept="image/*" capture="environment" hidden>
+    </label>
+    <div class="tuiles">
+      <label class="tuile"><span>🗂️</span>Plusieurs photos ou un PDF
         <input type="file" id="inFichiers" accept="image/*,application/pdf" multiple hidden>
       </label>
-      <button class="gros sec" id="manuel">✍️ Saisir sans justificatif</button>
-      <div class="info">La lecture se fait sur l’appareil, sans envoi à un service extérieur. Un PDF peut contenir un ou plusieurs tickets par page. La première lecture télécharge le lecteur (une fois pour toutes).</div>
-      <div id="msgOk" class="info ok cache"></div>
+      <button class="tuile" id="manuel"><span>✍️</span>Ticket sans justificatif</button>
+      <button class="tuile" data-aller="ik"><span>🚗</span>Indemnités kilométriques</button>
+      <button class="tuile" data-aller="manq"><span>📅</span>Jours manquants</button>
+      <button class="tuile" data-aller="synth"><span>📊</span>Synthèse</button>
+      <a class="tuile" id="lienClasseur" target="_blank" rel="noopener"><span>📗</span>Ouvrir le Google Sheet</a>
     </div>
+    <div class="info">La lecture des tickets se fait sur l’appareil, sans envoi à un service extérieur. Un PDF peut contenir un ou plusieurs tickets par page.</div>
+  </section>
 
-    <div id="lot" class="carte cache">
+  <!-- VALIDATION DES TICKETS -->
+  <section id="lot" class="cache">
+    <div class="carte">
       <b id="lotTitre"></b>
       <div id="lotTotal" class="petit"></div>
       <div id="lotListe"></div>
       <div id="lotErr" class="alerte cache"></div>
       <button class="gros prim" id="lotSave">Enregistrer</button>
       <button class="gros sec" id="lotAnnuler">Annuler</button>
+    </div>
+  </section>
+
+  <!-- INDEMNITÉS KILOMÉTRIQUES -->
+  <section id="ik" class="cache">
+    <div class="bascule" role="tablist">
+      <button data-mode="trajet" class="on">Un trajet</button>
+      <button data-mode="mois">Global du mois</button>
+    </div>
+    <div class="carte">
+      <div id="ikTrajet">
+        <div class="ligne2">
+          <div><label class="champ" for="ikDate">Date</label><input type="date" id="ikDate"></div>
+          <div><label class="champ" for="ikKm">Kilomètres</label><input id="ikKm" inputmode="decimal" placeholder="0"></div>
+        </div>
+        <label class="champ" for="ikLibelle">Trajet (départ → arrivée, ou objet)</label>
+        <input id="ikLibelle" list="dlTrajets" placeholder="Ex. Bordeaux → Mérignac, client X">
+        <label class="case"><input type="checkbox" id="ikAR"> Aller-retour (kilomètres doublés)</label>
+      </div>
+      <div id="ikMoisBloc" class="cache">
+        <div class="ligne2">
+          <div><label class="champ" for="ikMois">Mois</label><input type="month" id="ikMois"></div>
+          <div><label class="champ" for="ikKmMois">Kilomètres du mois</label><input id="ikKmMois" inputmode="decimal" placeholder="0"></div>
+        </div>
+      </div>
+      <label class="champ" for="ikCom">Commentaire</label>
+      <input id="ikCom" placeholder="Objet du déplacement, client…">
+      <div class="montant"><span id="ikCalcul">0 km × 0,000 €</span><b id="ikMontant">0,00 €</b></div>
+      <div id="ikErr" class="alerte cache"></div>
+      <button class="gros prim" id="ikSave">Enregistrer</button>
+    </div>
+    <div class="carte">
+      <b id="ikListeTitre">Saisies du mois</b>
+      <table id="ikListe"></table>
     </div>
   </section>
 
@@ -66,12 +105,33 @@
 
   <!-- SYNTHESE -->
   <section id="synth" class="cache">
-    <input type="month" id="sMois" class="mois">
+    <div class="filtres">
+      <select id="sType" aria-label="Période"><option value="mois">Mois</option><option value="annee">Année</option></select>
+      <input type="month" id="sMois" aria-label="Mois">
+      <select id="sAnnee" class="cache" aria-label="Année"></select>
+    </div>
     <div class="carte chiffres" id="sChiffres"></div>
-    <div class="carte"><b>Écriture du mois</b><table id="sEcr"></table></div>
-    <div class="carte"><b>Tickets du mois</b><table id="sTk"></table></div>
+    <div class="carte">
+      <b id="sGraphTitre">Dépenses par mois</b>
+      <div id="sGraph" class="graph"></div>
+    </div>
+    <div class="carte"><b>Par restaurant</b><div id="sResto"></div></div>
+    <div class="carte"><b id="sEcrTitre">Écriture</b><table id="sEcr"></table></div>
+    <div class="carte cache" id="sExport">
+      <b>Export JePilote</b>
+      <div id="sExpEtat" class="petit"></div>
+      <label class="case" id="sExpToutBloc"><input type="checkbox" id="sExpTout"> Inclure aussi ce qui a déjà été exporté</label>
+      <button class="gros prim" id="sExpBtn">⬇️ Fichier pour JePilote (Excel)</button>
+      <div id="sExpRes"></div>
+    </div>
+    <div class="carte"><b>Tickets</b><table id="sTk"></table></div>
+    <div class="carte"><b>Indemnités kilométriques</b><table id="sIk"></table></div>
+    <a class="gros sec lien" id="sClasseur" target="_blank" rel="noopener">📗 Ouvrir le Google Sheet</a>
   </section>
 </main>
+
+<datalist id="dlResto"></datalist>
+<datalist id="dlTrajets"></datalist>
 
 <div class="attente" id="attente">
   <div class="spin"></div>
@@ -82,6 +142,7 @@
 
 <script src="config.js"></script>
 <script src="lecture.js"></script>
+<script src="xlsx.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

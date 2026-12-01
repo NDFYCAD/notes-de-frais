@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Banc d'essai</title></head><body>
+<script>
+/* Banc d'essai : charge la vraie appli (docs/index.html) en remplaçant le script Google par outils/mock-gas.js. */
+const x = new XMLHttpRequest(); x.open('GET', '/docs/index.html', false); x.send();
+const page = x.responseText
+  .replace('<head>', '<head><base href="/docs/">')
+  .replace('<script src="app.js">', '<script src="/outils/mock-gas.js"><\/script><script src="app.js">');
+document.open(); document.write(page); document.close();
+</script>
+</body></html>
