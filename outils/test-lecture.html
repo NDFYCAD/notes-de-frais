@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Banc de lecture des tickets</title>
+<style>body{font:14px system-ui;margin:12px} pre{white-space:pre-wrap;background:#f4f4f4;padding:6px;font-size:12px} .ok{color:green} .ko{color:#c00}</style>
+</head><body>
+<h3>Banc de lecture : vrais tickets de outils/echantillons/ (non publiés)</h3>
+<div id="out"></div>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="/docs/lecture.js"></script>
+<script src="/outils/echantillons/attendus.js"></script>
+<script>
+/* Les photos et les montants attendus restent sur le PC (outils/echantillons/, exclu de Git) :
+   attendus.js y définit window.ATTENDUS = { 'nom.jpg': { date, ttc, ht, tva } }. */
+const ATTENDUS = window.ATTENDUS || {};
+window.RESULTATS = [];
+async function charger(src) { return new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = src; }); }
+async function lancer(noms, tousSens, mode) {
+  const w = window.W || (window.W = await Tesseract.createWorker('fra', 1));
+  const out = document.getElementById('out');
+  RESULTATS = [];
+  for (const nom of noms) {
+    const im = await charger('/outils/echantillons/' + nom);
+    const t0 = Date.now(); let essais = 0;
+    // même routine que l'appli
+    const meilleur = await Lecture.meilleureLecture(im, (c, n) => { essais = n; return w.recognize(c, {}, { text: true, tsv: true }); }, true);
+    meilleur.nom = nom; meilleur.essais = essais; meilleur.secondes = Math.round((Date.now() - t0) / 1000);
+    RESULTATS.push(meilleur);
+    const t = meilleur.tickets[0], e = ATTENDUS[nom] || {};
+    const bon = k => Math.abs((t[k] || 0) - (e[k] || 0)) < 0.011;
+    out.insertAdjacentHTML('beforeend', '<h4>' + nom + ' : sens ' + meilleur.sens + '°, confiance ' + meilleur.confiance + '</h4>' +
+      '<div>Lu : date ' + t.date + ' · ' + t.fournisseur + ' · HT ' + t.ht + ' · TVA ' + t.tva + ' · TTC ' + t.ttc + ' · ' + t.taux +
+      ' — <b class="' + (bon('ttc') && bon('ht') && bon('tva') && t.date === e.date ? 'ok">conforme' : 'ko">écart') + '</b></div>' +
+      '<details><summary>Texte reconnu</summary><pre>' + meilleur.texte.replace(/</g, '&lt;') + '</pre></details>');
+  }
+  return 'fini';
+}
+</script>
+</body></html>

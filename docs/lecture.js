@@ -73,16 +73,25 @@
   }
 
   /* Texte d'un ticket -> date, restaurant, HT, TVA, TTC */
+  const MOIS_NOMS = { JAN: 1, FEV: 2, FÉV: 2, MAR: 3, AVR: 4, MAI: 5, JUIN: 6, JUIL: 7, AOU: 8, AOÛ: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12, DÉC: 12 };
+  // Lignes de total (le lecteur confond souvent L avec 1, I ou !) ; « JUSTIFICATIF 14.22 » sert de total sur certains tickets
+  const TOTAL = /TOTA[L1I!|]|T\.?\s?T\.?\s?C|A\s?PAYER|À\s?PAYER|MONTANT|SOLDE|JUSTIFICATIF\b|\bCB\b|CARTE|ESP[EÈ]CES|R[EÈ]GLEMENT/;
+  const LIGNE_HT = /\bH\.?\s?T\.?\b|HORS\s*TAXE|HTVA|T[VUY]A|TOTA\S*\s*[:.\-]?\s*(?:H|IT|1T|NT|HT)\b/;
+
   function ticketParse(txt) {
     const brut = String(txt || '');
     const T = brut.toUpperCase()
-      .replace(/(\d)\s*,\s*(\d)/g, '$1.$2')
-      .replace(/(\d)\s+\.(\d)/g, '$1.$2')
-      .replace(/€/g, ' EUR ');
+      .replace(/€/g, ' EUR ')
+      // montants : « 14,90 », « 14 . 65 », « 14, 90 » -> 14.90 (sans toucher aux heures « 13:31 »)
+      .replace(/(\d)\s?[,.]\s?(\d{2})(?![\d:])/g, '$1.$2');
     const lignes = T.split(/\n/).map(l => l.trim()).filter(Boolean);
-    const montants = l => (l.match(/\d{1,4}\.\d{2}(?!\d)/g) || []).map(Number);
+    const montants = l => (l.match(/\d{1,4}\.\d{2}(?!\d)(?!\s?%)/g) || []).map(Number);   // un pourcentage n'est pas un montant
     const r2 = x => Math.round(x * 100) / 100;
+    const tous = [].concat(...lignes.map(montants));
+    const present = v => tous.some(x => Math.abs(x - v) < 0.011);
+    const lignesTaux = new Set();
 
+    /* Date : 24/11/2026, 24-11-26, 24.11.2026 ou « 20 nov. 26 » */
     let date = '';
     const md = T.match(/\b(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{2,4})\b/g) || [];
     for (const s of md) {
@@ -92,45 +101,86 @@
         date = a + '-' + String(m).padStart(2, '0') + '-' + String(j).padStart(2, '0'); break;
       }
     }
+    if (!date) {
+      const mn = T.match(/\b(\d{1,2})\s+(JANV?|F[EÉ]VR?|MARS?|AVR|MAI|JUIN|JUIL|AO[UÛ]T?|SEPT?|OCT|NOV|D[EÉ]C)[A-ZÉÛ.]*\s+(20\d{2}|\d{2})\b/);
+      if (mn) {
+        const j = +mn[1], m = MOIS_NOMS[mn[2].slice(0, mn[2].startsWith('JUI') ? 4 : 3)], a = +mn[3] < 100 ? 2000 + +mn[3] : +mn[3];
+        if (j >= 1 && j <= 31 && m && a >= 2015 && a <= 2035) date = a + '-' + String(m).padStart(2, '0') + '-' + String(j).padStart(2, '0');
+      }
+    }
 
-    const HT = /\bH\.?\s?T\.?\b|HORS\s*TAXE|TVA/;
-    let ttc = 0;
-    lignes.forEach(l => { if (/T\.?\s?T\.?\s?C/.test(l)) montants(l).forEach(v => { if (v > ttc && v < 2000) ttc = v; }); });
-    if (!ttc) lignes.forEach(l => {
-      if (/TOTAL|MONTANT|PAYER|NET\b|CB\b|CARTE|ESPECES|ESPÈCES|REGLEMENT|RÈGLEMENT|SOLDE/.test(l) && !HT.test(l))
-        montants(l).forEach(v => { if (v > ttc && v < 2000) ttc = v; });
-    });
-    if (!ttc) lignes.forEach(l => montants(l).forEach(v => { if (v > ttc && v < 2000) ttc = v; }));
+    /* TTC : la ligne de total fait foi (« TOTAL », « TTC », « À PAYER », carte…), pas les lignes de détail */
+    const DETAIL = /%|\bH\.?T\b|T[VUY]A/;
+    const surLigneTotal = (l, i) => {
+      // « Total 14-65 » : tiret lu à la place du point ; montant parfois sur la ligne suivante (sauf ligne de détail TVA)
+      let m = montants(l.replace(/(\d{1,4})\s*[-–·]\s*(\d{2})\b/g, '$1.$2'));
+      const suiv = lignes[i + 1];
+      if (!m.length && suiv && !TOTAL.test(suiv) && !DETAIL.test(suiv)) m = montants(suiv);
+      return m.filter(v => v > 0.5 && v < 2000);
+    };
+    let candidats = [];
+    lignes.forEach((l, i) => { if (/T\.?\s?T\.?\s?C/.test(l) && !/HT\b.*TVA/.test(l)) candidats.push(...surLigneTotal(l, i)); });
+    if (!candidats.length) lignes.forEach((l, i) => { if (TOTAL.test(l) && !LIGNE_HT.test(l)) candidats.push(...surLigneTotal(l, i)); });
+    let ttcCle = candidats.length ? Math.max(...candidats) : 0;
 
+    /* Détail de TVA par taux : « 10.00% 1.27 12.68 13.95 », « TVA 10.00 12.93 1.29 14.22 », « @10.00% 13,55 HT 1,35 TVA »… */
+    const tauxDe = s => { s = s.replace(',', '.'); return s.startsWith('5') ? 5.5 : s.startsWith('2.1') || s === '21' ? 2.1 : s.startsWith('10') ? 10 : s.startsWith('20') ? 20 : 0; };
     const parTaux = {};
-    lignes.forEach(l => {
-      const mt = l.match(/(?:^|[^\d.])(5\.5|10|20)(?:\.0{1,2})?\s*%/) || (/TVA/.test(l) && l.match(/TVA\D{0,6}(5\.5|10|20)(?:\.0{1,2})?\b/));
+    lignes.forEach((l, li) => {
+      const mt = l.match(/(?:^|[^\d])(5[.,]?50?|10(?:[.,]0{1,2})?|20(?:[.,]0{1,2})?|2[.,]10?)\s*%/) ||
+        l.match(/(?:T[VUY]A|IVA|\bJA)\D{0,6}(5[.,]50?|5[.,]5|10[.,]00?|20[.,]00?|10|20)\b/) ||
+        l.match(/(5\.50|10\.00|20\.00)(?=[\s%])/);   // « 810.00% » : le @ lu comme un 8
       if (!mt) return;
-      const taux = Number(mt[1]), k = taux / 100;
-      const nb = montants(l.replace(mt[0], ' ')).filter(v => v > 0);
-      let ht = 0, tva = 0, ok = false;
-      for (let i = 0; i + 2 < nb.length && !ok; i++) {
+      lignesTaux.add(li);
+      const taux = tauxDe(mt[1]), k = taux / 100;
+      if (!taux) return;
+      // valeurs : montants à 2 décimales, et nombres de 3-4 chiffres dont le point a sauté (« 127 » pour 1.27)
+      const reste = l.slice(mt.index + mt[0].length);
+      const nb = (reste.match(/\d{1,4}\.\d{2}(?!\d)|\b\d{3,4}\b/g) || []).map(s => s.indexOf('.') < 0 ? Number(s) / 100 : Number(s)).filter(v => v > 0);
+      const tol = h => Math.max(0.05, h * 0.006);
+      let best = null;
+      const essai = (ht, tva, bonus) => {
+        ht = r2(ht); tva = r2(tva);
+        if (!(ht > 0 && tva > 0 && tva < ht)) return;
+        const err = Math.abs(ht * k - tva);
+        if (err > tol(ht)) return;
+        const score = err - bonus - (nb.some(v => Math.abs(v - (ht + tva)) < 0.011) ? 0.02 : 0);
+        if (!best || score < best.score) best = { taux, ht, tva, score };
+      };
+      for (let i = 0; i + 2 < nb.length; i++) {
         const [a, b, c] = nb.slice(i, i + 3);
-        if (Math.abs(a + b - c) <= 0.03 && Math.abs(a * k - b) <= 0.05) { ht = a; tva = b; ok = true; }
+        if (Math.abs(a + b - c) <= 0.03) { essai(a, b, 0.03); essai(b, a, 0.03); }
+        // TVA, HT, TTC (ou HT, TVA, TTC) dont la valeur du milieu est mal lue : on repart du TTC
+        essai(c - a, a, 0.01); essai(a, c - a, 0.01); essai(c - b, b, 0.005); essai(b, c - b, 0.005);
       }
-      for (let i = 0; i + 1 < nb.length && !ok; i++) {
+      for (let i = 0; i + 1 < nb.length; i++) {
         const [a, b] = nb.slice(i, i + 2);
-        if (Math.abs(a * k - b) <= 0.05) { ht = a; tva = b; ok = true; }
-        else if (Math.abs(b * k - a) <= 0.05) { ht = b; tva = a; ok = true; }
-        else if (Math.abs(a / (1 + k) * k - b) <= 0.05) { ht = r2(a - b); tva = b; ok = true; }
-        else if (Math.abs(b / (1 + k) * k - a) <= 0.05) { ht = r2(b - a); tva = a; ok = true; }
+        essai(a, b, 0); essai(b, a, 0);          // HT puis TVA, ou TVA puis HT
+        essai(b - a, a, 0); essai(a, b - a, 0);  // TVA puis TTC, ou HT puis TTC
+        essai(a - b, b, 0);                      // TTC puis TVA
       }
-      if (!ok && nb.length === 1 && /TVA/.test(l)) { tva = nb[0]; ht = r2(tva / k); ok = true; }
-      if (ok && !parTaux[taux]) parTaux[taux] = { taux, ht: r2(ht), tva: r2(tva) };
+      if (!best && nb.length === 1 && /T[VUY]A/.test(l)) best = { taux, ht: r2(nb[0] / k), tva: nb[0], score: 1 };
+      if (best && (!parTaux[taux] || best.score < parTaux[taux].score)) parTaux[taux] = best;
     });
-    const det = Object.values(parTaux);
-    let ht, tva, taux, estime = false;
+    const det = Object.values(parTaux).sort((a, b) => a.taux - b.taux);
+    const S = det.length ? r2(det.reduce((s, d) => s + d.ht + d.tva, 0)) : 0;
+
+    // Le détail TVA confirme un des totaux lus ? Ou le total ne diffère du détail que d'un chiffre mal lu (« 44.90 » pour 14.90) ?
+    const unChiffre = (a, b) => { const x = a.toFixed(2), y = b.toFixed(2); return x.length === y.length && [...x].filter((c, i) => c !== y[i]).length === 1; };
+    let confirme = false;
+    if (S && candidats.some(v => Math.abs(v - S) < 0.011)) { ttcCle = S; confirme = true; }
+    else if (S && ttcCle && present(S) && unChiffre(S, ttcCle)) { ttcCle = S; confirme = true; }
+    let ttc = ttcCle || (S && present(S) ? S : 0) || S;
+    if (!ttc) tous.forEach(v => { if (v > ttc && v < 1000) ttc = v; });   // dernier recours : le plus grand montant
+
+    let ht, tva, taux, estime = false, coherent = false;
     if (det.length) {
       ht = r2(det.reduce((s, d) => s + d.ht, 0));
       tva = r2(det.reduce((s, d) => s + d.tva, 0));
       taux = det.map(d => String(d.taux).replace('.', ',') + ' %').join(' / ');
-      if (!ttc) ttc = r2(ht + tva);
-      if (Math.abs(ht + tva - ttc) > 0.009) ht = r2(ttc - tva);   // le TTC du ticket fait foi
+      // cohérent = le total vient d'une ligne de total et le détail TVA le retrouve (ou, sans ligne de total, le total du détail est imprimé)
+      coherent = confirme || (!ttcCle && lignes.some((l, i) => !lignesTaux.has(i) && montants(l).some(v => Math.abs(v - S) < 0.011)));
+      if (!coherent) ht = r2(ttc - tva);   // le total du ticket fait foi ; un taux a pu échapper à la lecture
     } else {
       ht = r2(ttc / 1.1); tva = r2(ttc - ht); taux = '10 % (estimé)'; estime = true;
     }
@@ -139,7 +189,7 @@
     let fournisseur = '';
     for (const l of brut.split(/\n/).map(x => x.trim()).filter(Boolean).slice(0, 6)) {
       const lettres = (l.match(/[A-Za-zÀ-ÿ]/g) || []).length;
-      if (lettres >= 3 && lettres >= l.replace(/\s/g, '').length * 0.6 && !exclus.test(l.toUpperCase()) && !/\d{5}/.test(l)) {
+      if (lettres >= 3 && lettres >= l.replace(/\s/g, '').length * 0.6 && /[A-Za-zÀ-ÿ]{4,}/.test(l) && !exclus.test(l.toUpperCase()) && !/\d{5}/.test(l)) {
         fournisseur = l.replace(/[^A-Za-zÀ-ÿ0-9'&\- ]/g, ' ').replace(/\s+/g, ' ').trim()
           .toLowerCase().replace(/(^|[\s'\-])([a-zà-ÿ])/g, (m, a, b) => a + b.toUpperCase());
         break;
@@ -147,7 +197,8 @@
     }
 
     if (!(ttc > 0.5 && ttc < 2000)) ttc = 0;
-    return { date, fournisseur, ht: ttc ? ht : 0, tva: ttc ? tva : 0, ttc, taux, estime };
+    if (ht < 0) { ht = r2(ttc / 1.1); tva = r2(ttc - ht); taux = '10 % (estimé)'; estime = true; coherent = false; }
+    return { date, fournisseur, ht: ttc ? ht : 0, tva: ttc ? tva : 0, ttc, taux, estime, coherent, partiel: !!det.length && !coherent };
   }
 
   /* Page entière -> liste de tickets (un ou plusieurs) */
@@ -160,6 +211,9 @@
         if (t.ttc > 0) tickets.push(t);
       }));
     }
+    // Plusieurs tickets seulement si chaque morceau ressemble à un ticket complet (date ou TVA confirmée) :
+    // une photo mal lue ne doit pas se transformer en plusieurs faux tickets
+    if (tickets.length > 1 && !tickets.every(t => t.date || t.coherent)) tickets = [];
     if (tickets.length <= 1) {
       // Un seul ticket (ou découpage inutile) : lecture du texte complet, plus fiable
       const t = ticketParse(texteSecours || lines.map(l => l.text).join('\n'));
@@ -168,6 +222,100 @@
     return tickets;
   }
 
-  global.Lecture = { tsvToLines, ticketParse, lirePage, colonnes, blocs };
+  /* ---------- Préparation des images (navigateur) : partagée par l'appli et le banc de lecture ---------- */
+  function redimensionner(src, max) {
+    const k = Math.min(1, max / Math.max(src.width, src.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    return c;
+  }
+  /* Nettoyage avant lecture.
+     'adaptatif' (par défaut) : noir et blanc selon la luminosité de chaque zone (moyenne locale) ;
+     les ombres et les plis d'un ticket froissé ne noircissent plus des pans entiers de la photo.
+     'contraste' : niveaux de gris contrastés (ancien réglage). */
+  function pourLecture(src, mode) {
+    // 2400 px sur le plus grand côté (photo agrandie au besoin) : des caractères assez hauts pour le lecteur
+    const k0 = Math.min(1.6, (global.NDF_TAILLE || 2400) / Math.max(src.width, src.height));
+    const c = document.createElement('canvas'), x = c.getContext('2d');
+    c.width = Math.round(src.width * k0); c.height = Math.round(src.height * k0);
+    x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height);
+    try {
+      const W = c.width, H = c.height, d = x.getImageData(0, 0, W, H), p = d.data;
+      const g = new Float32Array(W * H);
+      for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = 0.3 * p[i] + 0.59 * p[i + 1] + 0.11 * p[i + 2];
+      if (mode === 'contraste') {
+        for (let i = 0, j = 0; j < g.length; i += 4, j++) p[i] = p[i + 1] = p[i + 2] = Math.max(0, Math.min(255, (g[j] - 128) * 1.6 + 128));
+      } else {
+        // Somme cumulée (image intégrale) : moyenne de n'importe quel carré en 4 lectures
+        const S = new Float64Array((W + 1) * (H + 1));
+        for (let y = 1; y <= H; y++) {
+          let ligne = 0;
+          for (let xx = 1; xx <= W; xx++) { ligne += g[(y - 1) * W + xx - 1]; S[y * (W + 1) + xx] = S[(y - 1) * (W + 1) + xx] + ligne; }
+        }
+        const r = Math.max(8, Math.round(Math.min(W, H) / 40));
+        for (let y = 0; y < H; y++) {
+          const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+          for (let xx = 0; xx < W; xx++) {
+            const x0 = Math.max(0, xx - r), x1 = Math.min(W, xx + r + 1);
+            const somme = S[y1 * (W + 1) + x1] - S[y0 * (W + 1) + x1] - S[y1 * (W + 1) + x0] + S[y0 * (W + 1) + x0];
+            const moy = somme / ((x1 - x0) * (y1 - y0)), i = (y * W + xx) * 4;
+            p[i] = p[i + 1] = p[i + 2] = g[y * W + xx] < moy * 0.86 - 4 ? 0 : 255;
+          }
+        }
+      }
+      x.putImageData(d, 0, 0);
+    } catch (e) { /* lecture telle quelle */ }
+    return c;
+  }
+  /* rotation d'un quart de tour (90 = sens horaire) ou demi-tour */
+  function tourner(src, angle) {
+    if (!angle) return src;
+    const c = document.createElement('canvas'), q = angle % 180 !== 0;
+    c.width = q ? src.height : src.width; c.height = q ? src.width : src.height;
+    const x = c.getContext('2d');
+    x.translate(c.width / 2, c.height / 2); x.rotate(angle * Math.PI / 180);
+    x.drawImage(src, -src.width / 2, -src.height / 2);
+    return c;
+  }
+  /* Ordre des sens à essayer pour une photo : un ticket est plus haut que large ;
+     une photo en largeur a donc probablement été prise de côté. */
+  function sensAEssayer(w, h) { return w > h * 1.15 ? [90, 270] : [0]; }
+  /* Note d'une lecture : un montant trouvé compte d'abord, puis la confiance moyenne du lecteur */
+  function note(tickets, confiance) {
+    const t = tickets.filter(x => x.ttc > 0);
+    return (t.length ? 1000 : 0) + (t.length && t.every(x => x.coherent) ? 400 : 0) + (t.some(x => !x.estime) ? 100 : 0) +
+      (t.some(x => x.date) ? 50 : 0) + (Number(confiance) || 0);
+  }
+  /* Lecture jugée sûre : total trouvé et confirmé par le détail de TVA (inutile d'essayer un autre réglage) */
+  const sure = tickets => tickets.length > 0 && tickets.every(x => x.ttc > 0 && x.coherent);
+
+  /* Meilleure lecture d'une image : réglage adaptatif puis contrasté, et pour une photo en largeur les deux sens.
+     S'arrête dès qu'une lecture est sûre. reconnaitre(canvas, essai) -> résultat Tesseract { data: { text, tsv, confidence } }. */
+  async function meilleureLecture(src, reconnaitre, photo) {
+    const sens = photo ? sensAEssayer(src.width, src.height) : [0];
+    let best = null, essai = 0;
+    for (const mode of ['adaptatif', 'contraste']) {
+      const base = pourLecture(src, mode);
+      for (const a of sens) {
+        const r = await reconnaitre(tourner(base, a), ++essai);
+        const tickets = lirePage(r.data.tsv, r.data.text);
+        const n = note(tickets, r.data.confidence);
+        if (!best || n > best.note) best = { tickets, note: n, sens: a, mode, texte: r.data.text, confiance: Math.round(r.data.confidence) };
+        if (sure(tickets)) return best;
+      }
+    }
+    return best;
+  }
+
+  /* Restaurant déjà connu dont le nom apparaît dans le texte lu (« EAT SALAD BASSIN FLOT » -> « Eat salad ») : le plus long gagne */
+  const cle = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  function restaurantConnu(texte, connus) {
+    const t = ' ' + cle(texte) + ' ';
+    return (connus || []).filter(n => cle(n).length >= 4 && t.indexOf(' ' + cle(n) + ' ') >= 0)
+      .sort((a, b) => cle(b).length - cle(a).length)[0] || '';
+  }
+
+  global.Lecture = { tsvToLines, ticketParse, lirePage, colonnes, blocs, redimensionner, pourLecture, tourner, sensAEssayer, note, sure, meilleureLecture, restaurantConnu };
   if (typeof module !== 'undefined') module.exports = global.Lecture;
 })(typeof window !== 'undefined' ? window : globalThis);

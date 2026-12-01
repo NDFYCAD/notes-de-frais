@@ -62,7 +62,7 @@
     ['Date', 'Restaurant', 'Catégorie', 'HT', 'TVA', 'TTC', 'Taux TVA', 'Compte de charge', 'Compte de TVA', 'Justificatif', 'Photo', 'Commentaire', 'Saisi le'],
     tk('12/03/2026', 'Le Petit Bistrot', 18.5), tk('20/03/2026', 'Chez Paulette', 22.0), tk('15/05/2026', 'Le Petit Bistrot', 16.9),
     tk('03/06/2026', 'Brasserie du Port', 31.4), tk('18/06/2026', 'Chez Paulette', 19.0), tk('09/09/2026', 'le petit bistrot ', 17.2),
-    tk('22/09/2026', 'Sushi Gare', 24.8), tk('14/10/2026', 'Brasserie du Port', 28.6), tk('02/11/2026', 'Le Petit Bistrot', 18.0),
+    tk('22/09/2026', 'Sushi Gare', 24.8), tk('29/09/2026', 'Eat salad', 13.9), tk('14/10/2026', 'Brasserie du Port', 28.6), tk('02/11/2026', 'Le Petit Bistrot', 18.0),
     tk('05/11/2026', 'Chez Paulette', 21.5), tk('12/11/2026', 'Sushi Gare', 26.3), tk('19/11/2026', 'Brasserie du Port', 33.1, false),
     tk('24/11/2026', 'Le Petit Bistrot', 14.22), tk('26/11/2026', 'Café Mériadeck', 14.9), tk('01/12/2026', 'Chez Paulette', 20.4),
     // ticket à deux taux : 20 € HT à 10 % et 10 € HT à 20 %

@@ -3,17 +3,19 @@
    puis envoi au script Google qui écrit dans le classeur. */
 (function () {
   'use strict';
-  const VERSION = '1.2.0';
+  const VERSION = '1.2.1';
   const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
   const PDFJS_URL = window.NDF_TEST_PDFJS || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.min.mjs';
   const PDFJS_WORKER = window.NDF_TEST_PDFJS_WORKER || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.worker.min.mjs';
   const URL_API = (window.NDF_CONFIG || {}).url || '';
+  const SERVEUR_MIN = '2.2.0';   // version du script Google (serveur/Code.gs) attendue par cette appli
 
   const $ = id => document.getElementById(id);
   const montrer = (id, oui) => $(id).classList.toggle('cache', !oui);
   const eur = n => (Number(n) || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
   const num = s => { const v = parseFloat(String(s).replace(/\s/g, '').replace(',', '.')); return isNaN(v) ? 0 : Math.round(v * 100) / 100; };
   const fx = n => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2).replace('.', ',');
+  const fxv = n => Number(n) ? fx(n) : '';   // case de montant : vide plutôt que 0,00, plus simple à remplir
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const auj = () => { const n = new Date(); return new Date(n - n.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 
@@ -71,6 +73,11 @@
       $('dlResto').innerHTML = (CONF.restaurants || []).map(n => '<option value="' + esc(n) + '">').join('');
       ['lienClasseur', 'sClasseur'].forEach(id => { if (CONF.urlClasseur) $(id).href = CONF.urlClasseur; else montrer(id, false); });
       montrer('acces', false); montrer('bandeau', false); aller('accueil', true);
+      // Script Google trop ancien : la synthèse, les indemnités km et l'export ne marcheraient pas
+      const v = String(r.version || '0').split('.').map(Number), min = SERVEUR_MIN.split('.').map(Number);
+      if (v[0] * 10000 + (v[1] || 0) * 100 + (v[2] || 0) < min[0] * 10000 + min[1] * 100 + min[2])
+        erreur('Le script Google est en version ' + (r.version || '?') + ', il faut la ' + SERVEUR_MIN + ' : dans Apps Script, remplace tout Code.gs ' +
+          'par la nouvelle version, enregistre, puis Déployer > Gérer les déploiements > crayon > Nouvelle version > Déployer.');
     } catch (e) {
       erreur('Connexion impossible : ' + e.message);
       if (!CODE) afficherAcces(); else if (!CONF) afficherAcces();
@@ -165,20 +172,6 @@
     c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
     return c;
   }
-  /* niveaux de gris contrastés : lecture plus sûre des tickets thermiques */
-  function pourLecture(src) {
-    const c = redimensionner(src, 2000), x = c.getContext('2d');
-    try {
-      const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
-      for (let i = 0; i < p.length; i += 4) {
-        let g = 0.3 * p[i] + 0.59 * p[i + 1] + 0.11 * p[i + 2];
-        g = Math.max(0, Math.min(255, (g - 128) * 1.6 + 128));
-        p[i] = p[i + 1] = p[i + 2] = g;
-      }
-      x.putImageData(d, 0, 0);
-    } catch (e) { /* lecture telle quelle */ }
-    return c;
-  }
   function enBase64(file) {
     return new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => ko(r.error); r.readAsDataURL(file); });
   }
@@ -217,23 +210,28 @@
         const u = unites[i], s = SOURCES[u.src];
         const libelle = unites.length > 1 ? ('Document ' + (i + 1) + ' sur ' + unites.length) : 'Lecture du ticket';
         const detail = s.type === 'pdf' ? s.nom + ' · page ' + u.page + '/' + u.pages : s.nom;
-        const avance = p => attente(true, libelle + '… ' + Math.round(p * 100) + ' %', ((i + p) / unites.length) * 100, detail);
+        let essai = 1;
+        const avance = p => attente(true, libelle + (essai > 1 ? ' (vérification ' + essai + ')' : '') + '… ' + Math.round(p * 100) + ' %',
+          ((i + p) / unites.length) * 100, detail);
         avance(0);
-        let canvas;
+        let src;
         if (u.doc) {
           const page = await u.doc.getPage(u.page);
           const vp0 = page.getViewport({ scale: 1 });
-          const vp = page.getViewport({ scale: Math.min(3, 2000 / Math.max(vp0.width, vp0.height)) });
+          const vp = page.getViewport({ scale: Math.min(4, 2400 / Math.max(vp0.width, vp0.height)) });
           const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
           const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
           await page.render({ canvas: c, canvasContext: ctx, viewport: vp }).promise;
-          canvas = pourLecture(c);
+          src = c;
         } else {
-          canvas = pourLecture(u.image);
+          src = u.image;
         }
         try {
-          const res = await lireCanvas(w, canvas, avance);
-          const lus = window.Lecture.lirePage(res.data.tsv, res.data.text);
+          // Plusieurs essais si besoin (autre réglage d'image, photo prise de côté) ; arrêt dès que le total est confirmé par la TVA
+          const best = await window.Lecture.meilleureLecture(src, (cv, n) => { essai = n; return lireCanvas(w, cv, avance); }, !u.doc);
+          const lus = best.tickets;
+          const connu = lus.length === 1 ? window.Lecture.restaurantConnu(best.texte, CONF.restaurants) : '';
+          if (connu) lus[0].fournisseur = connu;
           lus.forEach(t => tickets.push(Object.assign(t, { src: u.src, page: u.page, multiple: lus.length > 1 })));
         } catch (e) {
           tickets.push({ date: '', fournisseur: '', ht: 0, tva: 0, ttc: 0, taux: '10 %', src: u.src, page: u.page, echec: e.message });
@@ -245,7 +243,8 @@
         t.alerte = t.echec ? 'Lecture impossible (' + t.echec + ') : saisis les montants, le justificatif sera gardé.' :
           !t.ttc ? 'Montant non trouvé : saisis-le, ou reprends la photo bien à plat.' :
           !t.date ? 'Date non trouvée : saisis-la.' :
-          t.estime ? 'TVA absente du ticket : calculée à 10 %, à vérifier.' : '';
+          t.estime ? 'TVA non lue sur le ticket : calculée à 10 %, à vérifier.' :
+          t.partiel ? 'Le détail de TVA lu ne retombe pas sur le total : vérifie HT et TVA.' : '';
         t.categorie = CONF.categories[0].nom; t.commentaire = ''; t.justificatif = true;
       });
       JOUR_CIBLE = '';
@@ -290,9 +289,9 @@
         '<div><label class="champ">Catégorie</label><select data-k="categorie">' + cats + '</select></div></div>' +
         '<label class="champ">Nom du restaurant</label><input data-k="fournisseur" list="dlResto" autocomplete="off" placeholder="À compléter si non lu" value="' + esc(t.fournisseur) + '">' +
         '<div class="ligne3">' +
-        '<div><label class="champ">HT <span class="compte">' + esc(CONF.compteCharge) + '</span></label><input inputmode="decimal" data-k="ht" value="' + fx(t.ht) + '"></div>' +
-        '<div><label class="champ">TVA <span class="compte">' + esc(CONF.compteTva) + '</span></label><input inputmode="decimal" data-k="tva" value="' + fx(t.tva) + '"></div>' +
-        '<div><label class="champ">TTC <span class="compte">' + esc(CONF.compteTiers) + '</span></label><input inputmode="decimal" data-k="ttc" value="' + fx(t.ttc) + '"></div>' +
+        '<div><label class="champ">HT <span class="compte">' + esc(CONF.compteCharge) + '</span></label><input inputmode="decimal" placeholder="0,00" data-k="ht" value="' + fxv(t.ht) + '"></div>' +
+        '<div><label class="champ">TVA <span class="compte">' + esc(CONF.compteTva) + '</span></label><input inputmode="decimal" placeholder="0,00" data-k="tva" value="' + fxv(t.tva) + '"></div>' +
+        '<div><label class="champ">TTC <span class="compte">' + esc(CONF.compteTiers) + '</span></label><input inputmode="decimal" placeholder="0,00" data-k="ttc" value="' + fxv(t.ttc) + '"></div>' +
         '</div><label class="champ">Commentaire (invités, objet…)</label><input data-k="commentaire" value="' + esc(t.commentaire) + '"></div>';
     }).join('');
     $('lotListe').querySelectorAll('select[data-k="categorie"]').forEach((sel, i) => sel.value = LOT[i].categorie);
@@ -304,17 +303,19 @@
     const t = LOT[+carte.dataset.i], k = el.dataset.k;
     if (k === 'inclus') { t.inclus = el.checked; carte.classList.toggle('off', !el.checked); }
     else if (k === 'ht' || k === 'tva' || k === 'ttc') {
-      t[k] = num(el.value); el.value = fx(t[k]);
+      t[k] = num(el.value); el.value = fxv(t[k]);
       // TTC modifié : HT et TVA recalculés si le ticket n'a qu'un seul taux
       const m = String(t.taux || '').match(/^(\d+(?:,\d+)?) %/);
       if (k === 'ttc' && m && !/\//.test(t.taux)) {
         const r = Number(m[1].replace(',', '.')) / 100;
         t.ht = Math.round(t.ttc / (1 + r) * 100) / 100; t.tva = Math.round((t.ttc - t.ht) * 100) / 100;
-        carte.querySelector('[data-k="ht"]').value = fx(t.ht); carte.querySelector('[data-k="tva"]').value = fx(t.tva);
+        carte.querySelector('[data-k="ht"]').value = fxv(t.ht); carte.querySelector('[data-k="tva"]').value = fxv(t.tva);
       }
     } else t[k] = el.value;
     totalLot();
   });
+  // En entrant dans une case de montant, son contenu est sélectionné : on tape directement le bon chiffre
+  $('lotListe').addEventListener('focusin', e => { if (e.target.inputMode === 'decimal') setTimeout(() => e.target.select(), 0); });
   function totalLot() {
     const sel = LOT.filter(t => t.inclus);
     $('lotTotal').textContent = sel.length + ' sélectionné(s) · HT ' + eur(sel.reduce((s, t) => s + t.ht, 0)) +
